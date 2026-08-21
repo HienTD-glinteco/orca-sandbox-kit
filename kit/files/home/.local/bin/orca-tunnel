@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Expose the Orca runtime to the internet through an OUTBOUND-only Cloudflare
+# tunnel, then point the pairing address at it. Nothing listens on a public port
+# and the sandbox needs no inbound firewall hole.
+#
+#   orca-tunnel quick                  throwaway *.trycloudflare.com URL, no account
+#   orca-tunnel named <hostname>       your own hostname; needs TUNNEL_TOKEN
+#   orca-tunnel status | stop
+#
+# Read this before using `quick`: the URL is public and unguessable, not secret.
+# Anyone who learns it reaches the runtime's WebSocket endpoint. What actually
+# protects you is Orca's pairing: a client needs the device token and E2EE
+# material from the pairing URL. Treat the pairing URL as a password, and prefer
+# `named` with Cloudflare Access in front for anything long-lived.
+#
+# IMPORTANT -- this often cannot work from inside a sandbox. Registering the
+# tunnel is ordinary HTTPS and succeeds through the sandbox proxy, so you get a
+# URL. The tunnel's own transport is different: raw TLS to a Cloudflare edge IP
+# on 7844/443, with the edge certificate checked against a CA baked into
+# cloudflared. An egress path that terminates and re-signs TLS cannot satisfy
+# that, and the handshake dies with "TLS handshake with edge error: EOF".
+# Measured in exactly that shape here, on both ports, with SRV discovery bypassed.
+# If you hit it, run cloudflared on the HOST instead -- see MOBILE.md.
+set -euo pipefail
+
+PORT="${ORCA_PORT:-6768}"
+# cloudflared prefers QUIC (UDP/7844). A sandbox's egress goes through an
+# HTTP(S) forward proxy, where UDP usually does not pass at all, so default to
+# the HTTP/2 transport and let anyone who knows better override it.
+PROTOCOL="${CLOUDFLARED_PROTOCOL:-http2}"
+STATE="${HOME}/.local/state/orca"
+LOG="${STATE}/tunnel.log"
+PIDFILE="${STATE}/tunnel.pid"
+mkdir -p "$STATE"
+
+command -v cloudflared >/dev/null || {
+  echo "orca-tunnel: cloudflared is not installed (build the template with INSTALL_CLOUDFLARED=1)" >&2
+  exit 1; }
+
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }
+
+# cloudflared finds the edge with an SRV lookup for
+# _v2-origintunneld._tcp.argotunnel.com. Resolvers that answer A records but not
+# SRV fail there ("server misbehaving"), so allow an explicit edge address.
+EDGE_ARGS=()
+[ -n "${CLOUDFLARED_EDGE:-}" ] && EDGE_ARGS=(--edge "$CLOUDFLARED_EDGE")
+
+# Wait for a real data path, not just a URL. Without this the pairing address
+# gets set to a hostname that resolves and answers nothing.
+wait_connected() {
+  local deadline=$(( $(date +%s) + ${1:-45} ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    grep -q 'Registered tunnel connection' "$LOG" 2>/dev/null && return 0
+    running || return 1
+    sleep 2
+  done
+  return 1
+}
+
+diagnose() {
+  echo "orca-tunnel: the tunnel never registered a connection." >&2
+  if grep -q 'TLS handshake with edge error' "$LOG" 2>/dev/null; then
+    echo "  The edge TLS handshake was terminated. cloudflared pins Cloudflare's" >&2
+    echo "  CA, so an intercepting egress proxy can never satisfy it. Run" >&2
+    echo "  cloudflared on the host instead -- see MOBILE.md." >&2
+  elif grep -q 'origintunneld' "$LOG" 2>/dev/null; then
+    echo "  Edge discovery needs an SRV record this resolver will not answer." >&2
+    echo "  Retry with: CLOUDFLARED_EDGE=\$(dig +short A region1.v2.argotunnel.com | head -1):7844" >&2
+  else
+    echo "  Last lines of $LOG:" >&2
+    tail -12 "$LOG" >&2
+  fi
+  kill "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || true
+  rm -f "$PIDFILE"
+  exit 1
+}
+
+case "${1:-status}" in
+  quick)
+    running && { echo "orca-tunnel: already running (pid $(cat "$PIDFILE"))"; exit 0; }
+    : > "$LOG"
+    setsid nohup cloudflared tunnel --no-autoupdate --protocol "$PROTOCOL" \
+      "${EDGE_ARGS[@]}" --url "http://127.0.0.1:${PORT}" >>"$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "orca-tunnel: waiting for the public URL ..."
+    url=""
+    for _ in $(seq 1 40); do
+      url="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG" 2>/dev/null | head -1 || true)"
+      [ -n "$url" ] && break
+      sleep 2
+    done
+    if [ -z "$url" ]; then
+      echo "orca-tunnel: no URL after 80s -- see $LOG" >&2
+      tail -20 "$LOG" >&2
+      exit 1
+    fi
+    echo "orca-tunnel: got URL $url -- waiting for the tunnel to register ..."
+    wait_connected 60 || diagnose
+    echo "orca-tunnel: connected"
+    # https:// is normalised to wss:// by Orca, and Cloudflare proxies the
+    # WebSocket upgrade, which is the one thing a reverse proxy must support.
+    exec orca-pair --set "$url"
+    ;;
+
+  named)
+    host="${2:-}"
+    [ -n "$host" ] || { echo "usage: orca-tunnel named <hostname>   (with TUNNEL_TOKEN set)" >&2; exit 1; }
+    [ -n "${TUNNEL_TOKEN:-}" ] || {
+      echo "orca-tunnel: TUNNEL_TOKEN is not set." >&2
+      echo "  Create the tunnel in the Cloudflare dashboard, route ${host} to" >&2
+      echo "  http://127.0.0.1:${PORT}, and pass its token in. Store it with" >&2
+      echo "  'sbx secret set' rather than writing it into the sandbox." >&2
+      exit 1; }
+    running && { echo "orca-tunnel: already running (pid $(cat "$PIDFILE"))"; exit 0; }
+    : > "$LOG"
+    setsid nohup cloudflared tunnel --no-autoupdate --protocol "$PROTOCOL" \
+      "${EDGE_ARGS[@]}" run --token "$TUNNEL_TOKEN" >>"$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    wait_connected 60 || diagnose
+    echo "orca-tunnel: connected"
+    exec orca-pair --set "https://${host}"
+    ;;
+
+  status)
+    if running; then
+      echo "running (pid $(cat "$PIDFILE"))"
+      grep -oE 'https://[a-z0-9.-]+\.(trycloudflare\.com|[a-z]{2,})' "$LOG" 2>/dev/null | head -3
+    else
+      echo "not running"
+    fi
+    ;;
+
+  stop)
+    running && { kill "$(cat "$PIDFILE")" 2>/dev/null || true; echo "stopped"; }
+    rm -f "$PIDFILE"
+    ;;
+
+  *) echo "usage: orca-tunnel {quick|named <hostname>|status|stop}" >&2; exit 1 ;;
+esac

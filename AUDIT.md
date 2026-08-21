@@ -1,0 +1,292 @@
+# Audit of the "Orca in an sbx sandbox" research
+
+Source: a four-turn Claude conversation ending with *"Cấu hình tối ưu: 1 sandbox +
+orca serve + N worktree"*.
+
+Everything below was checked against Orca **v1.4.185** (released 2026-08-19) by
+running it, not by reading about it. Reproduce any of it with `make verify`.
+
+**Verdict.** The strategy is right and the topology is right. Two of its three
+"blocking" findings do not reproduce, the recommended base image is the wrong
+one, and the Dockerfile it hands you cannot start a container. The parts that
+decide whether this actually ships — Electron's shared libraries, file modes, a
+real readiness check, an idempotent start — are absent.
+
+---
+
+## 1. What holds up
+
+| Claim | Status |
+| --- | --- |
+| Orca is a real MIT, YC-backed ADE, ~49k stars | ✅ 49,882 stars, MIT, `stablyai/orca` |
+| No container sandbox of its own; the git worktree *is* the boundary | ✅ |
+| Permission prompts are bypassed by default | ✅ `dangerously-skip-permissions` appears in `src/shared/tui-agent-launch-defaults.ts` (18 hits repo-wide) |
+| Plan A (1 sandbox → 1 `orca serve` → N worktrees) is the supported shape | ✅ this is exactly what the headless doc describes |
+| State lives in `~/.config/`, independent of the binary; upgrade ≠ re-pair | ✅ documented and observed (`ORCA_USER_DATA_PATH=/home/agent/.config/orca`) |
+| Non-root is mandatory, not optional, or Chromium loses its sandbox | ✅ |
+| One runtime per profile; a second exits `3` | ✅ documented; `orca-serve` guards it |
+| Port collision is the real operational problem of this topology | ✅ structural: N worktrees, one network namespace |
+| `orca environment add`, `worktree create --agent/--prompt/--setup` exist | ✅ verified in the CLI |
+| Sizing must assume 2–4 GB per concurrent agent | ✅ plausible and unchanged |
+
+The strategic advice — keep `sbx` as the boundary, treat Orca as the control
+plane inside it, verify before you build — is sound. Follow it.
+
+---
+
+## 2. What does not hold up
+
+### 2.1 "Choose Ubuntu 22.04, not 24" — wrong
+
+The research picked 22.04 because the reporter of one issue used Ubuntu 24. But:
+
+- Upstream's supported matrix is **"Ubuntu 20.04, 22.04, and 24.04 and current
+  Debian stable — anything with glibc 2.31 or newer"**.
+- The glibc floor is a *minimum*, not a maximum: builds are gated so nothing
+  requires more than stock 20.04 provides.
+- **Measured:** every gate passes on the sandbox base image
+  (`docker/sandbox-templates:claude-code`, Ubuntu **26.04**), and on stock
+  `ubuntu:24.04` and `ubuntu:22.04`.
+
+Cost of the error: you would pin an older base for no reason and inherit its
+older toolchain.
+
+### 2.2 "#9759 is the number-one blocking risk, still open" — stale, and it does not reproduce
+
+- The issue is **closed** (2026-07-22, `state_reason: completed`).
+- The reporter's own screenshots show the failures came from launching under
+  `xvfb-run` and `dbus-run-session -- xvfb-run`. Upstream says plainly that
+  **"A separate D-Bus session is not required"**, that neither wrapper "should be
+  needed when Xvfb is installed", and that missing-ready-block symptoms mean
+  *"startup did not reach serve mode; confirm the AppImage version and exact
+  argument order, especially `--no-sandbox serve`"*.
+- **Measured:** a plain `AppRun serve --port 6768 --pairing-address … --json`, as
+  a non-root user, with no D-Bus and no `xvfb-run`, printed a complete
+  `orca_server_ready` block with a live pairing URL in under 60 seconds. Orca
+  started and owned its own `Xvfb :99`.
+
+This was presented as the gate that decides whether the whole plan is viable.
+It is not a gate on v1.4.185. Keep gate 1 anyway — it costs three minutes and it
+is how you would find out if this ever regresses — but do not plan around it.
+
+### 2.3 "#9047 means PTYs may not work" — real, but narrower than described
+
+The issue is open, and it is specifically about a **pure browser web client**
+operating workspaces owned by the server's own `local` host. It is not a
+statement that headless PTYs are broken. Gate 2 drives
+`terminal create → send → read` headlessly and passes. If you plan to work
+primarily from the **web** client rather than desktop or mobile, read that issue;
+otherwise it does not apply.
+
+### 2.4 "#9206: don't use `ORCA_WORKTREE_PATH`, it is empty" — WSL-only, fixed
+
+The issue is closed, root-caused in the maintainer's own comment to a fixed
+`WSLENV` passthrough allowlist that dropped the variables crossing the
+`wsl.exe` boundary — a Windows/WSL path, not Linux, and shipped fixed well before
+v1.4.185. **Measured** in a container on v1.4.185, the setup hook receives:
+
+```
+ORCA_ROOT_PATH=/home/agent/proj
+ORCA_WORKTREE_PATH=/home/agent/orca/workspaces/proj/gate2
+ORCA_WORKSPACE_NAME=gate2
+ORCA_USER_DATA_PATH=/home/agent/.config/orca
+ORCA_APP_VERSION=1.4.185
+```
+
+Using `$PWD` anyway (as this kit does) is fine and costs nothing — but the stated
+reason for it was wrong, and "this variable is unreliable" would have sent you
+looking for phantom bugs.
+
+### 2.5 "Extracting the AppImage is the key insight and the docs don't mention it" — the advice is right, the attribution is wrong
+
+The extraction advice is correct and this kit follows it. But upstream documents
+it, in a section that names Docker directly: *"Docker commonly has no FUSE
+device. Use `--appimage-extract` once or `--appimage-extract-and-run`; neither
+requires a privileged container."* It even tells you to invoke
+`squashfs-root/AppRun`.
+
+That matters because the doc also carries the parts the research then missed —
+including the file-mode requirements below.
+
+### 2.6 Memory sizing is 2–4× too high
+
+The 1–2 GB idle figure comes from a third-party VPS blog post. **Measured** in
+this kit: **206 MiB** at readiness, **~500 MiB** settled, **223 MiB** with a
+worktree and a live PTY. Budget the agents (2–4 GB each, concurrent), not the
+runtime. Reserving 5–10 GB for "five runtimes" was a phantom cost — and in this
+topology there is only one runtime anyway.
+
+### 2.7 The Dockerfile does not work
+
+Six defects, in the order they would bite you:
+
+1. **Missing Electron libraries.** On a slim base, `ldd squashfs-root/orca-ide`
+   reports **20 missing sonames** (`libgtk-3.so.0`, `libnss3.so`, `libatk`,
+   `libcups`, `libasound`, `libxkbcommon`, …). Upstream's prerequisite list
+   (`curl file jq xvfb zlib1g-dev`) assumes a real desktop-ish host, and the
+   official `.deb` does not declare them either — its `Depends:` is only
+   `python3, python3-gi, gir1.2-atspi-2.0, at-spi2-core, xdotool, xclip, xvfb`.
+   Nothing pulls them in for you. The container cannot start without them.
+2. **`ENTRYPOINT ["/entrypoint.sh"]` with no `COPY`.** The file never enters the
+   image.
+3. **`/opt/orca/squashfs-root/orca` does not exist.** The extracted binary is
+   `orca-ide`, and upstream tells you to launch `AppRun` (which sets up the
+   bundle environment).
+4. **`chown -R orca:orca /opt/orca`** inverts upstream's hardening: *"Keep the
+   install directory root-owned: the service needs to read and execute the
+   AppImage, but must not be able to replace it."* The real problem it was
+   papering over is different and undocumented in the research —
+   `--appimage-extract` creates `squashfs-root` with mode **0700**, so the
+   service user gets `Permission denied` before Orca ever runs. The fix is
+   `chmod -R go+rX` while keeping root ownership.
+5. **`releases/latest/download`** makes the image unreproducible. Orca has no
+   headless `--version`; upstream's advice is to pin a tag and record it. This
+   kit pins the tag *and* verifies a sha256.
+6. **No `chrome-sandbox` setuid.** Extraction leaves it `0755`; a non-root user
+   on a host without unprivileged user namespaces then loses the embedded
+   browser. `chmod 4755` at build time.
+
+### 2.8 The port hook has two bugs and a wrong range
+
+```bash
+PORT=$(( 3100 + h % 400 ))            # 3100-3499
+sed -i "s/^PORT=.*/PORT=$PORT/" .env  # silent no-op when .env has no PORT line
+```
+
+- `sed` only *replaces*. If `.env` has no `PORT=` line, nothing is written, the
+  app falls back to its default port, and every worktree collides — the exact
+  failure the hook exists to prevent. Append when the key is absent.
+- `cksum % 400` **collides**. Two workspaces can hash to one port with no probe
+  and no ledger. This kit hashes for a stable starting point, then probes for a
+  free slot and records the reservation (releasing it in the archive hook).
+- The range is `3100–3499`, but the suggested publish range was `3100-3500`.
+
+### 2.9 `-p 3100-3500:3100-3500` is the wrong mechanism here
+
+401 published ports means 401 userland proxy processes. And in a Docker Sandbox
+you do not publish with `docker -p` at all: the kit declares
+`ports: [{container: 6768}]`, and the host pins it with
+`sbx ports <sandbox> --publish 6768:6768`. Preview ports work the same way. The
+kit defaults to a 20-port range and documents it in [SETUP.md](SETUP.md).
+
+### 2.10 `make g++ python3` for "compiling node-pty" is not needed
+
+The release ships node-pty prebuilt, with a `.symver` patch pinning
+`openpty`/`forkpty`/`pthread_sigmask` to old symbol versions, plus a packaging
+gate that fails the release if any bundled binary needs newer glibc than 20.04
+provides. No compiler is required at runtime, and none is installed here.
+
+---
+
+## 3. What was missing entirely
+
+Each of these is handled in the kit, and each is a real failure mode:
+
+| Gap | Consequence | Where handled |
+| --- | --- | --- |
+| Readiness check | "the port is open" is not "pairing is available" | `orca-pair` parses the `orca_server_ready` JSON contract |
+| Idempotent start | a kit startup command reruns on every container restart; a second runtime exits `3` | `orca-serve` returns 0 when one is already running |
+| Stale `SingletonLock` | after an unclean stop Orca exits `3` forever | cleared by `orca-serve` when no live owner exists |
+| Worktree location | worktrees live in `~/orca/workspaces`, **not** in the repo — the research's mount list said "repo + worktree dir" | documented; it is inside the sandbox, so it needs no mount |
+| Rollback hazard | a newer build rewrites `orca-data.json`; an older build silently drops fields | documented, with the profile-copy step |
+| Telemetry egress | `us.i.posthog.com` fails DNS on a firewalled host and logs a stack trace per flush | denied in `permissions.network.deny` |
+| GitHub asset `HEAD` → 401 | through a credential-injecting proxy a `curl -I` on a release asset returns 401 and reads as a firewall block | installer only does GET; documented |
+| Pairing offer is a credential | it carries a device token and E2EE key material | `orca-pair` says so before printing it |
+| Secrets in saved templates | `sbx template save` captures the whole filesystem, secrets included | documented; use `sbx secret set` |
+| Governance precedence | with org governance active, kit `allow` rules are ignored and only org rules grant access | documented in SETUP.md |
+
+## 4. Corrected decisions
+
+| Decision | Research | Corrected |
+| --- | --- | --- |
+| Where Orca runs | in the sandbox image | same — as a template and/or kit, using the documented customisation path |
+| Base image | Ubuntu 22.04 (avoid 24) | `docker/sandbox-templates:claude-code` (Ubuntu 26.04); 22.04/24.04 also verified |
+| Install | extract AppImage | same — plus `AppRun`, `go+rX`, root-owned, setuid `chrome-sandbox` |
+| Version | `latest/download` | pinned tag + sha256, recorded in `/opt/orca/VERSION` |
+| Deps | `curl libfuse2 xvfb` + `make g++ python3` | upstream prereqs + ~24 Electron libs + the `.deb` Depends; no compiler |
+| Non-root user | create one | the sandbox base already provides `agent` at uid 1000 with sudo |
+| Zombie reaping | not mentioned | the base image's `tini` entrypoint already handles it |
+| Xvfb | manage it yourself | let Orca own it; it starts `:99` itself and stops it cleanly |
+| Ready signal | read stdout | parse the `orca_server_ready` JSON contract |
+| Port exposure | `docker -p` range | kit `ports:` + `sbx ports --publish` |
+| Port range | `3100-3500`, hash only | probe + ledger, 20 ports |
+| First gate | "#9759 may kill the plan" | gate 1 passes; keep it as a regression check, not a decision point |
+
+## 5. A correction to this kit's own first design
+
+The first version of this kit ran Orca in a **nested Docker container inside the
+sandbox**, with a Compose file, a custom entrypoint, `tini`, `shm_size`, uid
+mapping, and named volumes for state.
+
+That was wrong, and worth recording because the reasoning is a common one: it
+was built to avoid depending on a sandbox-customisation mechanism I had not
+read. Docker Sandboxes documents exactly that mechanism — templates and kits —
+and once you use it, the entire nested layer is redundant:
+
+| Nested-container concern | Resolved by |
+| --- | --- |
+| a non-root user with sudo | the base image ships `agent` at uid 1000 |
+| an init to reap Xvfb zombies | the base image's entrypoint is already `tini --` |
+| `shm_size` for Chromium | the sandbox VM's own `/dev/shm` |
+| uid/gid matching on a bind-mounted repo | there is no bind mount; the repo is already in the sandbox |
+| volumes for `~/.config/orca` | the sandbox filesystem persists for its lifetime |
+| two port hops (container → sandbox → host) | one: kit `ports:` + `sbx ports --publish` |
+| Node and Claude Code in the image | already in the `claude-code` base |
+
+The nested design also cost a second copy of the toolchain, a second
+`docker build` cache to keep warm, and a second place for a bug to hide. The
+package-list discovery, the file modes, the setuid fix, the readiness contract
+and the gates all carried over unchanged — that work was about Orca, not about
+where it ran.
+
+## 6. Later additions, and what was verified for them
+
+Three capabilities were added after the first pass. What each rests on:
+
+| Capability | Verified how |
+| --- | --- |
+| Several projects, one runtime | gate 3: repos at `/home/agent/alpha` and `/srv/beta` registered in one runtime; `orca repo add` on an already-registered path returns ok, so `orca-projects sync` is safe on every start |
+| Several agents, one runtime | gate 3: `opencode` 1.18.19 and `pi` 0.84.2 launched in two worktrees and observed running **concurrently**; Orca resolves an agent by binary name (`detectCmd`/`launchCmd` in `src/shared/tui-agent-config.ts`) |
+| Same worktree name in two projects | gate 3: the port ledger is keyed by project *and* name, so `alpha/shared-name` got 3112 and `beta/shared-name` 3116 |
+| `omp` not installed | its CLI exits with `env: 'bun': No such file or directory` on this base |
+| `orca` from inside an Orca terminal | verified: `orca worktree current`, `worktree ps` and the kit's `orca-projects` all run in a worktree pane; Orca exports `ORCA_TERMINAL_HANDLE`/`ORCA_WORKTREE_PATH`/`ORCA_ROOT_PATH` there |
+| Create once, re-attach by name | documented and unambiguous: `--kit`, `--template`, workspaces and `--publish` are create-time; `sbx run --name <n>` re-attaches from anywhere |
+| Mobile over the internet | **cloudflared inside the sandbox does not work, structurally.** Registration succeeds through the proxy and yields a URL, but the tunnel transport is raw TLS to a Cloudflare edge IP against a CA compiled into cloudflared: measured `TLS handshake with edge error: EOF` on 7844 and 443, with SRV discovery bypassed via `--edge`. Allowing `*.argotunnel.com` cannot fix a pinned CA. Separately the resolver answers A but not SRV records, which breaks edge discovery on its own. The tunnel therefore runs on the **host** (`scripts/host-tunnel.sh`) |
+| Profile survives a sandbox recreate | verified (gate 4): upstream states plainly that `sbx rm` deletes everything inside, so the snapshot goes on a host-mounted dir. After destroy+restore the runtime's **E2EE public key** is byte-identical, the paired-device registry and project list come back, and `auto-restore` is a no-op when a profile exists. `runtimeId` is *not* the invariant — it is minted per process and changes on every start |
+| Orca Relay | **not verified.** The binary carries `https://relay.onorca.dev` (director) and `https://login.onorca.dev/v1/desktop/auth/relay-token`, overridable via `ORCA_RELAY_URL` / `ORCA_CLOUD_API_URL`. A relay token needs an Orca Cloud sign-in and the headless CLI exposes no sign-in command, so this stays plausible-but-unproven. The domains are allowed so the path is not blocked |
+
+That finding also caught a bug in this kit's own `orca-tunnel`: it set the
+pairing address the moment a URL appeared, before the tunnel had registered a
+connection — leaving the runtime advertising a hostname that resolves and
+answers nothing. It now waits for `Registered tunnel connection` and prints the
+diagnosis instead.
+
+Gate 4 also corrected an assumption of mine: I first asserted `runtimeId` should
+be stable across a restore. It is not, and it never was — the identity that
+matters for pairing is the keypair in `~/.config/orca/orca-e2ee-keypair.json`.
+Asserting the wrong invariant would have shipped a gate that fails on a
+perfectly good restore.
+
+One upstream detail worth repeating because it changes behaviour silently: Orca
+strips `--dangerously-skip-permissions` for agents that never supported it —
+`opencode` and `kilo`, per `UNSUPPORTED_TUI_AGENT_ARGS` in
+`src/shared/tui-agent-launch-defaults.ts`. Those agents launch in their normal
+permission mode, not full-auto, whatever the Claude-shaped default suggests.
+
+## 7. Reproducing this
+
+```bash
+make template   # builds on docker/sandbox-templates:claude-code, verifies the sha256,
+                # and fails the build if any soname is missing
+make verify     # gates 1-3, throwaway containers, ~6 min, no sbx needed
+```
+
+Measurements above came from those gates on a 16-core / 14 GB host,
+Docker 29.7.1, `overlayfs`. Verified base images: the sandbox
+`claude-code` template (Ubuntu 26.04), plus stock `ubuntu:24.04` and
+`ubuntu:22.04`.
+
+Not verified here, because `sbx` is a host CLI and was not available in the
+environment this was built in: `sbx kit validate/pack/push`, `sbx template load`,
+`sbx run --kit`, and `sbx ports`. Those commands follow the documented syntax;
+run `make kit-validate` first on your host, and treat that as the third gate.

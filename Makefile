@@ -1,0 +1,180 @@
+# orca-sandbox-kit -- an Orca runtime inside a Docker Sandbox.
+#
+# Two kinds of target, and it matters which machine you are on:
+#   * `sbx ...` targets run on your HOST (sbx is a host CLI)
+#   * `docker ...` targets build and test the template image anywhere
+#
+SHELL := /bin/bash
+
+SANDBOX      ?= orca
+TEMPLATE     ?= orca-sandbox-template:v1.4.185
+BASE         ?= docker/sandbox-templates:claude-code
+ORCA_VERSION ?= v1.4.185
+ORCA_PORT    ?= 6768
+AGENT        ?= claude
+
+.DEFAULT_GOAL := help
+
+## help: list targets
+help:
+	@echo "orca-sandbox-kit"
+	@echo
+	@grep -hE '^## ' $(MAKEFILE_LIST) | sed -E 's/^## ([a-z-]+): /make \1\t/' | column -t -s $$'\t' | sed 's/^/  /'
+	@echo
+	@echo '  first run:  make template template-load policy'
+	@echo '              make run PROJECTS="~/work/a ~/work/b ~/ref:ro"'
+	@echo "              make pair          # or 'make tunnel' for a phone"
+	@echo "  after that: make attach       # name only, no flags"
+
+# ------------------------------------------------------------- template ---
+
+## template: build the template image (Orca baked into the sandbox base)
+template:
+	docker build -t $(TEMPLATE) \
+	  --build-arg BASE_TEMPLATE=$(BASE) \
+	  --build-arg ORCA_VERSION=$(ORCA_VERSION) \
+	  -f template/Dockerfile .
+
+## template-load: load the locally-built template into the sandbox runtime
+template-load: template
+	docker image save $(TEMPLATE) -o orca-template.tar
+	sbx template load orca-template.tar
+	@rm -f orca-template.tar
+	@echo "loaded. sbx template ls"
+
+## template-push: push the template to a registry (for teammates)
+template-push:
+	@test -n "$(REPO)" || { echo "usage: make template-push REPO=<you>/orca-sandbox:v1" >&2; exit 1; }
+	docker build -t $(REPO) --build-arg BASE_TEMPLATE=$(BASE) \
+	  --build-arg ORCA_VERSION=$(ORCA_VERSION) -f template/Dockerfile . --push
+
+# ------------------------------------------------------------------ kit ---
+
+## kit-validate: check the kit is well-formed
+kit-validate:
+	sbx kit validate ./kit/
+
+## kit-pack: package the kit as a ZIP for sharing
+kit-pack:
+	sbx kit pack ./kit/ -o orca-runtime-kit.zip
+	@echo "wrote orca-runtime-kit.zip"
+
+## kit-push: publish the kit to a registry -- make kit-push REF=ghcr.io/you/orca-kit:1.0
+kit-push:
+	@test -n "$(REF)" || { echo "usage: make kit-push REF=<registry>/<name>:<tag>" >&2; exit 1; }
+	sbx kit push ./kit/ $(REF)
+
+# -------------------------------------------------------------- sandbox ---
+
+## policy: allow the domains the kit needs (host-wide; the kit also declares them)
+policy:
+	sbx policy allow network github.com,objects.githubusercontent.com,registry.npmjs.org,api.anthropic.com
+
+## attach: re-attach to the existing sandbox -- name only, no other flags
+attach:
+	sbx run --name $(SANDBOX)
+
+## run: create the sandbox ONCE -- make run PROJECTS="~/a ~/b ~/ref:ro"
+# The FIRST path is the primary workspace; extras keep their host paths and are
+# always mounted directly, so --clone only isolates the first one.
+run:
+	sbx run $(AGENT) --template $(TEMPLATE) --kit ./kit/ 	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
+
+## run-notemplate: same, but let the kit install Orca at creation (nothing to build)
+run-notemplate:
+	sbx run $(AGENT) --name $(SANDBOX) --kit ./kit/ \
+	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
+
+## ports: pin the runtime port on the host so the pairing address is stable
+ports:
+	sbx ports $(SANDBOX) --publish $(ORCA_PORT):$(ORCA_PORT)/tcp
+	@echo "now: make pair"
+
+## preview-ports: publish the per-worktree dev-server range
+preview-ports:
+	sbx ports $(SANDBOX) --publish 3100-3119:3100-3119/tcp
+
+## pair: print the pairing URL (a credential -- do not paste it anywhere)
+pair:
+	sbx exec $(SANDBOX) -- orca-pair
+
+## address: set the address clients dial -- make address ADDR=192.168.1.50:6768
+address:
+	@test -n "$(ADDR)" || { echo "usage: make address ADDR=<host-or-ip>[:port]" >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-pair --set "$(ADDR)"
+
+## projects: register mounted projects -- make projects PATHS="/home/user/a /srv/b"
+projects:
+	@test -n "$(PATHS)" || { echo 'usage: make projects PATHS="/path/a /path/b"' >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-projects add $(PATHS)
+
+## projects-list: what the runtime currently owns
+projects-list:
+	sbx exec $(SANDBOX) -- orca-projects list
+
+## clone: clone a repo inside the sandbox and register it -- make clone URL=git@...
+clone:
+	@test -n "$(URL)" || { echo "usage: make clone URL=<git-url>" >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-projects clone "$(URL)"
+
+## tunnel: expose the runtime to the internet from the HOST (see MOBILE.md)
+# The tunnel client runs on your machine, not in the sandbox: cloudflared pins
+# Cloudflare's CA, which an intercepting sandbox egress can never satisfy.
+tunnel:
+	SANDBOX=$(SANDBOX) ORCA_PORT=$(ORCA_PORT) ./scripts/host-tunnel.sh $(URL)
+
+## tunnel-in-sandbox: try cloudflared inside the sandbox (needs permissive egress)
+tunnel-in-sandbox:
+	sbx exec $(SANDBOX) -- orca-tunnel quick
+
+## session: create a worktree -- make session NAME=fix-login WORKTREE_AGENT=pi
+session:
+	@test -n "$(NAME)" || { echo "usage: make session NAME=<branch> [PROMPT='...'] [WORKTREE_AGENT=claude|none]" >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca worktree create --name "$(NAME)" \
+	  $(if $(filter-out none,$(or $(WORKTREE_AGENT),claude)),--agent $(or $(WORKTREE_AGENT),claude),) \
+	  --setup run $(if $(PROMPT),--prompt "$(PROMPT)",) --json
+
+## sessions: what every agent is doing
+sessions:
+	sbx exec $(SANDBOX) -- orca worktree ps
+
+## logs: tail the runtime log inside the sandbox
+logs:
+	sbx exec $(SANDBOX) -- tail -f /home/agent/.local/state/orca/serve.log
+
+## state-save: snapshot the Orca profile to a host-mounted dir (survives sbx rm)
+state-save:
+	@test -n "$(STATE_DIR)" || { echo 'usage: make state-save STATE_DIR=/home/you/orca-state  (a HOST-mounted path)' >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-state save "$(STATE_DIR)" $(if $(WITH_WORKTREES),--with-worktrees,)
+
+## state-restore: restore the newest snapshot into a fresh sandbox
+state-restore:
+	@test -n "$(STATE_DIR)" || { echo 'usage: make state-restore STATE_DIR=/home/you/orca-state' >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-state restore "$(STATE_DIR)"
+
+## state-list: snapshots available
+state-list:
+	@test -n "$(STATE_DIR)" || { echo 'usage: make state-list STATE_DIR=/home/you/orca-state' >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-state list "$(STATE_DIR)"
+
+## doctor: check the sandbox-side setup
+doctor:
+	sbx exec $(SANDBOX) -- bash -s < scripts/doctor.sh
+
+# --------------------------------------------------------------- verify ---
+
+## verify: run all four gates in throwaway containers (no sbx needed)
+verify:
+	@./scripts/gate-01-serve.sh
+	@./scripts/gate-02-worktree-pty.sh
+	@./scripts/gate-03-multi.sh
+	@./scripts/gate-04-state.sh
+
+## libs: regenerate the package list for another base -- make libs BASE=debian:12
+libs:
+	@./scripts/find-missing-libs.sh $(BASE)
+
+.PHONY: help template template-load template-push kit-validate kit-pack kit-push \
+        policy run run-notemplate ports preview-ports pair address projects \
+        projects-list clone tunnel tunnel-in-sandbox attach session sessions \
+        logs doctor verify libs state-save state-restore state-list

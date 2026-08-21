@@ -1,0 +1,133 @@
+# Reaching the runtime from a phone, over the internet
+
+All three options below change one thing only: the address Orca advertises in
+its pairing offer. The runtime always binds `0.0.0.0:6768` inside the sandbox;
+`--pairing-address` never moves that.
+
+**The pairing URL is the entire access control.** It carries a device token and
+E2EE key material. Whichever path you pick, the endpoint is reachable by whoever
+finds it — what stops them is not having paired. Treat the URL like a password:
+never in chat, a ticket, a commit, or a proxy access log.
+
+## The finding that decides this: put the tunnel on the host
+
+A tunnel client run **inside** the sandbox does not work, and the reason is
+structural rather than a missing allow rule. Measured here:
+
+1. `cloudflared tunnel --url ...` inside the sandbox **does** get a public URL —
+   registration is ordinary HTTPS through the sandbox proxy and succeeds.
+2. The tunnel's own transport is different: raw TLS to a Cloudflare edge IP on
+   7844 (or 443), with the edge certificate verified against a CA compiled into
+   `cloudflared`.
+3. That handshake is terminated: `TLS handshake with edge error: EOF`, on both
+   ports, with SRV discovery bypassed via an explicit `--edge`. An egress path
+   that terminates and re-signs TLS cannot satisfy a pinned CA — allowing
+   `*.argotunnel.com` would not change it.
+4. Separately, edge discovery needs an SRV record (`_v2-origintunneld._tcp.
+   argotunnel.com`) that the sandbox resolver does not answer — a second,
+   independent blocker.
+
+So the tunnel belongs on the **host**, where egress is unrestricted. That also
+keeps the shape you already chose: the sandbox stays a closed box, and the only
+thing crossing the boundary is one published port.
+
+## Option A — cloudflared on the host (verified path)
+
+```bash
+scripts/host-tunnel.sh                        # throwaway *.trycloudflare.com URL
+scripts/host-tunnel.sh https://orca.you.dev   # a named tunnel you already run
+```
+
+The script publishes 6768, checks something answers on it, starts cloudflared
+against `http://127.0.0.1:6768`, waits for a **registered** connection (not just
+a URL), then runs `orca-pair --set` inside the sandbox and prints the pairing
+URL. Orca normalises `https://` to `wss://`, and Cloudflare proxies the
+WebSocket upgrade — the one capability a reverse proxy in front of Orca needs.
+
+A `quick` URL is public for as long as it lives. For anything beyond a debugging
+session, use a named tunnel with Cloudflare Access in front of the hostname.
+
+## Option B — Tailscale on the host
+
+Upstream's own recommendation is a Tailscale address. Run it on the host, for
+the same reason as above, publish 6768, and advertise the host's tailnet IP:
+
+```bash
+sbx ports orca --publish 6768:6768/tcp
+sbx exec orca -- orca-pair --set 100.64.1.20:6768
+```
+
+The phone runs the Tailscale app and nothing is exposed publicly. This is the
+least moving parts if you already have a tailnet.
+
+Running `tailscaled` **inside** the sandbox is a different proposition: it wants
+`/dev/net/tun`, and whether you get one is a property of your environment.
+Userspace networking (`--tun=userspace-networking`) covers outbound but inbound
+to a local port needs `tailscale serve`. **Not tested here** — check TUN
+availability before building anything on it.
+
+## Option C — Orca Relay (built-in, unproven headless)
+
+Orca ships a hosted relay for exactly this case: when a phone cannot reach the
+runtime directly, it connects through a relay cell. That is why the mobile app
+works for people who never configure a tunnel.
+
+From the binary, for the record:
+
+- director `https://relay.onorca.dev`; cells are HTTPS subdomains of it
+- relay token from `https://login.onorca.dev/v1/desktop/auth/relay-token`
+- overridable with `ORCA_RELAY_URL` / `ORCA_CLOUD_API_URL`
+- region chosen by latency probes, cached 24h; the phone dials the exact cell
+  URL carried in the pairing payload
+
+The catch: minting a relay token needs an **Orca Cloud sign-in**, and the
+headless CLI has no sign-in command — `orca --help` offers `account add` for
+managed Claude/Codex accounts and nothing for cloud auth. It appears to be a
+desktop-GUI flow. The kit allows the domains so the path is not blocked, but
+**this was not verified**.
+
+Worth one experiment before you build anything: pair the sandbox from the Orca
+desktop app, then try the phone off Wi-Fi. If it connects, relay is doing the
+work and you need neither A nor B.
+
+## In-sandbox `orca-tunnel`, and when it is still useful
+
+The kit still ships `orca-tunnel` (`quick` / `named` / `status` / `stop`). It is
+the right tool if your sandbox has a permissive egress policy — one that passes
+TCP through without interception. On an intercepting policy it now fails loudly
+with the diagnosis instead of leaving the pairing address pointing at a URL that
+resolves and answers nothing:
+
+```
+orca-tunnel: got URL https://... -- waiting for the tunnel to register ...
+orca-tunnel: the tunnel never registered a connection.
+  Edge discovery needs an SRV record this resolver will not answer.
+  Retry with: CLOUDFLARED_EDGE=$(dig +short A region1.v2.argotunnel.com | head -1):7844
+```
+
+`CLOUDFLARED_EDGE` skips SRV discovery; `CLOUDFLARED_PROTOCOL` defaults to
+`http2` because cloudflared otherwise prefers QUIC on UDP/7844, which a proxied
+egress will not pass either.
+
+## Which to pick
+
+| | where it runs | infra needed | exposure | verified |
+| --- | --- | --- | --- | --- |
+| A: cloudflared | host | none (quick) / a domain (named) | public URL, pairing-gated | tunnel mechanics yes; your host's run is the last mile |
+| B: Tailscale | host | a tailnet | private | standard, not exercised here |
+| B': Tailscale | sandbox | tailnet + `/dev/net/tun` | private | no |
+| C: Orca Relay | sandbox | none | Orca's relay | no — needs cloud sign-in |
+| in-sandbox cloudflared | sandbox | permissive egress | public URL | **fails on an intercepting proxy** |
+
+## Checking it worked
+
+```bash
+sbx exec orca -- orca-pair --status | jq .advertisedEndpoint
+sbx exec orca -- orca-pair          # the URL to scan on the phone
+```
+
+If the phone shows the host but stays grey for a few seconds before connecting,
+that is a known mobile-client behaviour on the relay path, not your setup — see
+Orca's `docs/mobile-relay-ux-findings.md`. If it never connects, the advertised
+address does not route to the bound port; that is the only failure this layer
+has.

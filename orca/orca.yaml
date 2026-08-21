@@ -1,0 +1,28 @@
+# Copy this into the ROOT OF YOUR REPO (not the kit) and commit it.
+#
+# Orca reads orca.yaml from the primary checkout. Lifecycle hooks run per
+# worktree: `setup` right after a worktree is created, `archive` right before it
+# is destroyed.
+#
+# Why the setup hook matters more here than on a normal host: every worktree in
+# this topology shares ONE network namespace, so N sessions running `npm run dev`
+# all fight for the same port. The hook hands each worktree its own.
+
+scripts:
+  # Runs in the new worktree's directory. Keep it fast -- worktree creation waits.
+  setup: |
+    bash .orca/setup.sh
+
+  # Runs immediately before the worktree is removed.
+  archive: |
+    bash .orca/archive.sh
+
+# Gitignored paths materialised into each new worktree from the primary checkout.
+# On Linux these are symlinks, so every worktree SHARES one node_modules --
+# correct only while branches agree on dependencies. Leave commented out if two
+# branches can have different package.json / lockfiles.
+#
+# worktree:
+#   sharedDirectories:
+#     - node_modules
+#     - .venv

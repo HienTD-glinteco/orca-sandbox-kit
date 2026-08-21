@@ -1,0 +1,6 @@
+# Build/pack artifacts.
+orca-template.tar
+orca-runtime-kit.zip
+
+# Profile copies taken before an Orca downgrade.
+orca-profile-*.tgz

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Start the Orca runtime inside this sandbox. Registered as a kit startup
+# command, so it runs on every sandbox start AND on every container restart --
+# it must be idempotent, and it is: if a runtime already owns the profile it
+# exits 0 without touching anything.
+set -euo pipefail
+
+PREFIX="${ORCA_PREFIX:-/opt/orca}"
+PORT="${ORCA_PORT:-6768}"
+STATE="${HOME}/.local/state/orca"
+LOG="${STATE}/serve.log"
+PIDFILE="${STATE}/serve.pid"
+CFG="${HOME}/.config/orca-kit"
+
+mkdir -p "$STATE" "$CFG"
+
+# --- already running? ------------------------------------------------------
+# Only one process may own the userData profile; a second exits 3 by design.
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+  echo "orca-serve: already running (pid $(cat "$PIDFILE"))"
+  exit 0
+fi
+if pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" >/dev/null 2>&1; then
+  echo "orca-serve: a runtime is already running"
+  exit 0
+fi
+
+# --- pairing address -------------------------------------------------------
+# What a CLIENT dials. It does not change the bind address -- Orca always binds
+# 0.0.0.0. Wildcards are rejected upstream.
+#
+# Order: env var, then the file (write it with `orca-pair --set <addr>`), then a
+# same-machine default that assumes `sbx ports <sandbox> --publish 6768:6768`.
+ADDR="${ORCA_PAIRING_ADDRESS:-}"
+[ -z "$ADDR" ] && [ -f "${CFG}/pairing-address" ] && ADDR="$(tr -d '[:space:]' < "${CFG}/pairing-address")"
+[ -z "$ADDR" ] && ADDR="127.0.0.1:${PORT}"
+
+case "$ADDR" in
+  '*'|0.0.0.0|0.0.0.0:*|'::'|'[::]'*)
+    echo "orca-serve: '${ADDR}' is a wildcard; Orca refuses to advertise it." >&2
+    exit 1 ;;
+esac
+
+# --- stale singleton -------------------------------------------------------
+# After an unclean stop, Chromium's lock names a pid that no longer exists and
+# Orca exits 3 forever. No live owner reached this line, so clearing is safe.
+for d in "${HOME}/.config/orca" "${HOME}/.config/Orca"; do
+  rm -f "${d}/SingletonLock" "${d}/SingletonSocket" 2>/dev/null || true
+done
+
+# --- go --------------------------------------------------------------------
+# Startup commands run with no TTY and must not hold the dispatcher, so
+# daemonise and hand back immediately. tini (the base image's entrypoint) reaps
+# the orphan and Orca's own Xvfb children.
+: > "$LOG"
+LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}" \
+  setsid nohup "${PREFIX}/squashfs-root/AppRun" serve \
+    --port "$PORT" \
+    --pairing-address "$ADDR" \
+    --json >>"$LOG" 2>&1 &
+echo $! > "$PIDFILE"
+
+echo "orca-serve: started (pid $(cat "$PIDFILE")), advertising ${ADDR}, log ${LOG}"
+echo "orca-serve: run 'orca-pair' once it is ready"

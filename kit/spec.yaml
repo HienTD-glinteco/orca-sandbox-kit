@@ -1,0 +1,166 @@
+schemaVersion: "2"
+kind: mixin
+name: orca-runtime
+version: "1.0.0"
+displayName: Orca runtime
+description: >-
+  Runs an Orca headless runtime inside the sandbox so one sandbox can drive N
+  agent worktrees, paired from a desktop or phone client.
+sourceURL: https://github.com/stablyai/orca
+licenses:
+  - MIT
+
+# Orca launches Claude Code in its worktrees, so pin the base agent it composes
+# with. `sbx run claude --kit ./kit/`.
+requires:
+  agent: claude
+
+# ---------------------------------------------------------------- network ---
+permissions:
+  network:
+    allow:
+      # Orca release download -- only needed when running WITHOUT the template.
+      # Harmless to keep: the installer exits early when Orca is already baked in.
+      - github.com
+      - objects.githubusercontent.com
+      # `orca skills install` shells out to npx.
+      - registry.npmjs.org
+      # Agents Orca launches. Claude Code needs the first; opencode and pi bring
+      # their own endpoints. Trim this to the agents you actually use.
+      - api.anthropic.com
+      - opencode.ai
+      - api.openai.com
+      - pi.dev
+      # Orca Relay -- the built-in path a phone uses when it cannot reach the
+      # runtime directly. relay.onorca.dev is the director; cells are HTTPS
+      # subdomains of it; login.onorca.dev mints the relay token. Allowed here so
+      # the path is not blocked, but see MOBILE.md: relay needs an Orca Cloud
+      # sign-in, and the headless CLI has no sign-in command.
+      - login.onorca.dev
+      - relay.onorca.dev
+      - "*.relay.onorca.dev"
+      # cloudflared, for the phone-over-internet path in MOBILE.md. Drop these
+      # if you reach the runtime over Tailscale or a LAN instead.
+      - api.trycloudflare.com
+      - "*.trycloudflare.com"
+      - "*.argotunnel.com"
+      - region1.v2.argotunnel.com
+      - region2.v2.argotunnel.com
+      - update.argotunnel.com
+    deny:
+      # Orca's telemetry. Blocking costs nothing but a DNS error per flush; not
+      # blocking it just means the sandbox talks to PostHog. Deny beats allow,
+      # so this holds even if another kit allows it.
+      - us.i.posthog.com
+
+# ------------------------------------------------------------------ ports ---
+# Host ports are ephemeral on 127.0.0.1 unless pinned. For a stable pairing
+# address, pin it on the host:  sbx ports <sandbox> --publish 6768:6768
+ports:
+  - container: 6768
+    protocol: tcp
+    name: orca-runtime
+
+# ------------------------------------------------------------ environment ---
+environment:
+  variables:
+    # No GPU in a sandbox; without this Orca logs GPU/DRI warnings on every start.
+    LIBGL_ALWAYS_SOFTWARE: "1"
+    ORCA_PREFIX: /opt/orca
+    ORCA_PORT: "6768"
+    # The address CLIENTS dial. It does not change the bind address -- Orca
+    # always binds 0.0.0.0. Override per sandbox at runtime with
+    # `orca-pair --set <addr>`, or edit this value before creating the sandbox.
+    #   same machine, port pinned .... 127.0.0.1:6768
+    #   another machine on the LAN ... <host-lan-ip>:6768
+    #   tailscale .................... <tailnet-ip>:6768
+    #   behind a TLS proxy ........... https://orca.example.com/runtime
+    ORCA_PAIRING_ADDRESS: "127.0.0.1:6768"
+    # Colon-separated absolute paths registered with the runtime at every start.
+    # Mount them at create time and they keep their host paths:
+    #   sbx run claude ~/work/project-a ~/work/project-b ~/reference:ro
+    # Leave empty and register later with `orca-projects add <path>`.
+    ORCA_PROJECTS: ""
+    # Where snapshots of the Orca profile live. `sbx rm` deletes everything
+    # inside a sandbox, so this must be a HOST-mounted path to be worth anything:
+    #   sbx run claude --name orca ~/work/project ~/orca-state
+    # Empty disables save/restore entirely.
+    ORCA_STATE_DIR: ""
+
+# ------------------------------------------------------------------ setup ---
+setup:
+  install:
+    # Install Orca if the template did not already bake it in. The script is
+    # idempotent: with the template it prints "already installed" and exits 0,
+    # which is what makes this kit usable both ways.
+    - description: Install the Orca runtime (no-op when using the orca template)
+      user: "0"
+      command: >-
+        PKG_DIR=/home/agent/.local/libexec/packages
+        bash /home/agent/.local/libexec/install-orca.sh
+
+    # Static files land before install commands, but their mode is not carried.
+    - description: Make the orca helper commands executable
+      user: "0"
+      command: >-
+        chmod 0755
+        /home/agent/.local/bin/orca-serve
+        /home/agent/.local/bin/orca-pair
+        /home/agent/.local/bin/orca-projects
+        /home/agent/.local/bin/orca-tunnel
+        /home/agent/.local/bin/orca-state
+
+  startup:
+    # Runs on every sandbox start and every container restart. orca-serve exits
+    # 0 without acting when a runtime already owns the profile.
+    - description: Restore the Orca profile from a snapshot, if there is one
+      command: ["/home/agent/.local/bin/orca-state", "auto-restore"]
+      user: "1000"
+      background: false
+
+    # Registers every path in ORCA_PROJECTS (and anything added later with
+    # `orca-projects add`). Waits for readiness itself, and `orca repo add` on an
+    # already-registered path returns ok, so this is safe on every restart.
+    - description: Start the Orca headless runtime
+      command: ["/home/agent/.local/bin/orca-serve"]
+      user: "1000"
+      background: true
+
+    # Restores the profile from ORCA_STATE_DIR when this sandbox has none yet --
+    # the recreate path. A no-op when a profile already exists, so restarts
+    # never clobber live state. Runs before the runtime so the restored profile
+    # is what starts.
+    - description: Register the configured projects with the runtime
+      command: ["/home/agent/.local/bin/orca-projects", "sync"]
+      user: "1000"
+      background: true
+
+# ------------------------------------------------------- agent instructions ---
+agentInstructions:
+  content: |
+    ## Orca runtime
+
+    An Orca headless runtime runs in this sandbox and orchestrates parallel
+    agent worktrees. It is already started; do not start a second one (only one
+    process may own the profile -- a second exits 3).
+
+    - `orca-pair` prints the pairing URL for a desktop/mobile client. That URL
+      is a credential; never paste it into a file, a commit, or a message.
+    - `orca worktree create --name <n> --agent <agent> --setup run [--prompt ...]`
+      creates a session. `orca worktree ps` summarises them.
+    - Available agents in this sandbox: `claude`, `opencode`, `pi`. Orca finds an
+      agent by its binary name on PATH, so anything else must be installed first.
+      Each authenticates separately -- an agent with no credentials will start
+      and then sit at its own login prompt.
+    - This runtime can own several projects at once. `orca-projects list` shows
+      them; `orca-projects add <path>` registers another; `orca-projects clone
+      <url>` clones one first. Worktrees are created from whichever repo the
+      current directory belongs to, so `cd` into the right project first.
+    - `orca terminal create|send|read|wait` drives a session's terminal.
+    - Worktrees live under `~/orca/workspaces/<project>/<name>`, not inside the
+      repo.
+    - Runtime log: `~/.local/state/orca/serve.log`.
+
+    Every worktree shares this sandbox's network namespace, so two dev servers
+    on the same port collide. The repo's `.orca/setup.sh` hook assigns each
+    worktree its own port; keep using it rather than hardcoding one.

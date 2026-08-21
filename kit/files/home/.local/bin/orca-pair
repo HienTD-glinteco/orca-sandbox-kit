@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Print this runtime's readiness contract and pairing URL.
+#
+#   orca-pair              wait for readiness, print the pairing URL
+#   orca-pair --set ADDR   set the advertised address, then restart the runtime
+#   orca-pair --status     print the readiness JSON only
+set -euo pipefail
+
+STATE="${HOME}/.local/state/orca"
+LOG="${STATE}/serve.log"
+CFG="${HOME}/.config/orca-kit"
+TIMEOUT="${TIMEOUT:-120}"
+
+if [ "${1:-}" = "--set" ]; then
+  [ -n "${2:-}" ] || { echo "usage: orca-pair --set <address>" >&2; exit 1; }
+  mkdir -p "$CFG"
+  printf '%s\n' "$2" > "${CFG}/pairing-address"
+  echo "pairing address set to $2"
+  if [ -f "${STATE}/serve.pid" ]; then
+    kill "$(cat "${STATE}/serve.pid")" 2>/dev/null || true
+    rm -f "${STATE}/serve.pid"
+    sleep 2
+  fi
+  exec orca-serve
+fi
+
+# Upstream is explicit that a health check must require this contract rather
+# than probing the port: the server can be up while pairing is unavailable.
+ready=""
+deadline=$(( $(date +%s) + TIMEOUT ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  ready="$(jq -Rrc 'fromjson? | select(.type == "orca_server_ready" and .schemaVersion == 1)' "$LOG" 2>/dev/null | tail -1 || true)"
+  [ -n "$ready" ] && break
+  sleep 2
+done
+
+if [ -z "$ready" ]; then
+  echo "orca-pair: no orca_server_ready block within ${TIMEOUT}s" >&2
+  echo "orca-pair: last log lines --" >&2
+  tail -20 "$LOG" >&2 2>/dev/null || echo "(no log at $LOG)" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = "--status" ]; then
+  echo "$ready" | jq .
+  exit 0
+fi
+
+avail="$(echo "$ready" | jq -r .pairing.available)"
+echo "bound:      $(echo "$ready" | jq -r .boundEndpoint)"
+echo "advertised: $(echo "$ready" | jq -r .advertisedEndpoint)"
+
+if [ "$avail" != "true" ]; then
+  echo "pairing unavailable: $(echo "$ready" | jq -r '.pairing.reason // "?"')" >&2
+  echo "guidance: $(echo "$ready" | jq -r '.pairing.guidance // "-"')" >&2
+  exit 2
+fi
+
+cat <<'WARN'
+
+The URL below is a CREDENTIAL: it carries a device token and E2EE key material.
+Give it only to the client you are pairing. Do not paste it into chat or logs.
+WARN
+echo
+echo "  $(echo "$ready" | jq -r .pairing.url)"
+echo
+echo "web client:"
+echo "  $(echo "$ready" | jq -r .pairing.webClientUrl)"
+echo
+echo "If the client cannot connect, the advertised address is not routed to the"
+echo "bound port. Publish it on the host:  sbx ports <sandbox> --publish 6768:6768"
