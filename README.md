@@ -62,7 +62,7 @@ make down                            # stop cleanly -- always, before sbx rm
 | `kit/files/home/.local/libexec/` | `install-orca.sh` + verified package lists — the same installer the template uses |
 | `template/Dockerfile` | bakes that installer and the agent CLIs into the sandbox base image |
 | `orca/` | `orca.yaml` + lifecycle hooks that give each worktree its own dev-server port |
-| `scripts/gate-*.sh` | the six tests that decide whether this works, with plain docker |
+| `scripts/gate-*.sh` | the seven tests that decide whether this works, with plain docker |
 | `scripts/bench-topology.sh` | N sandboxes vs one sandbox with N worktrees, measured |
 | `scripts/doctor.sh` | sandbox-side health check |
 
@@ -92,7 +92,11 @@ sandbox, no config:
 6. the kit's own install and startup commands, read out of `spec.yaml` and run
    in order with only the spec's defaults, then rerun to simulate a restart
 
-All six pass on `docker/sandbox-templates:claude-code` (Ubuntu 26.04) with Orca
+7. the runtime comes back after the container is stopped and started — Orca
+   leaves an X lock in `/tmp` that outlives its own Xvfb, and without clearing
+   it the second start dies with `Missing X server or $DISPLAY`
+
+All seven pass on `docker/sandbox-templates:claude-code` (Ubuntu 26.04) with Orca
 **v1.4.187**.
 
 ## The trade-off you are making

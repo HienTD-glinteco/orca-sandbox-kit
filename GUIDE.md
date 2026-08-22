@@ -45,7 +45,7 @@ run-notemplate` lets the kit install Orca when the sandbox is created. Costs
 **Verify it works** without creating anything, using plain docker:
 
 ```bash
-make verify            # six gates, ~15 min
+make verify            # seven gates, ~18 min
 ```
 
 ## 3. Everyday use
@@ -492,6 +492,7 @@ make logs
 
 | Symptom | Cause |
 | --- | --- |
+| `Missing X server or $DISPLAY` in the log, only after a restart | a stale `/tmp/.X<n>-lock` outlived its Xvfb. Fixed in `orca-serve`; on an older kit, `sbx exec orca -- rm -f /tmp/.X99-lock` then `orca-serve` |
 | `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
 | `no orca_server_ready block` **and no log at all** | a blocking startup command failed, so `orca-serve` never ran. `sbx` stops the chain at the first failure. Start it by hand with `sbx exec orca -- orca-serve`, then `make verify` to find which one |
 | runtime exits `3` | another process owns the profile. `orca-serve` guards against this; find the owner with `pgrep -af orca-ide` |

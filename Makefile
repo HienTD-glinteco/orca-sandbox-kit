@@ -222,7 +222,7 @@ doctor:
 
 # --------------------------------------------------------------- verify ---
 
-## verify: run all six gates in throwaway containers (no sbx needed)
+## verify: run all seven gates in throwaway containers (no sbx needed)
 verify:
 	@./scripts/gate-01-serve.sh
 	@./scripts/gate-02-worktree-pty.sh
@@ -230,6 +230,7 @@ verify:
 	@./scripts/gate-04-state.sh
 	@./scripts/gate-05-mounted-profile.sh
 	@./scripts/gate-06-startup-chain.sh
+	@./scripts/gate-07-restart.sh
 
 ## bench: measure N sandboxes vs one sandbox with N worktrees -- make bench N=4
 bench:

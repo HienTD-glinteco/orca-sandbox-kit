@@ -47,6 +47,32 @@ clear_singleton() {
   done
 }
 
+# Orca starts its own Xvfb and leaves /tmp/.X<n>-lock plus /tmp/.X11-unix/X<n>
+# behind. Both live in the container filesystem, so they survive `sbx stop` and
+# a container restart -- but the Xvfb process does not. On the next start Orca
+# sees the lock, decides the display is taken, does not spawn Xvfb, and Electron
+# dies with:
+#
+#   Missing X server or $DISPLAY
+#   The platform failed to initialize.  Exiting.
+#
+# Verified: with the stale lock present the runtime never reaches readiness;
+# removing the lock alone is enough to fix it (the socket is harmless).
+# Only clear a lock whose pid is gone -- a live Xvfb keeps its display.
+clear_stale_x() {
+  local lock n pid
+  for lock in /tmp/.X*-lock; do
+    [ -f "$lock" ] || continue
+    pid="$(tr -dc '0-9' < "$lock" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      continue                       # a live X server owns this display
+    fi
+    n="${lock#/tmp/.X}"; n="${n%-lock}"
+    rm -f "$lock" "/tmp/.X11-unix/X${n}" 2>/dev/null || true
+    echo "orca-serve: cleared stale X display :${n} (no process behind it)"
+  done
+}
+
 # A clean Orca shutdown is slow -- measured at 62s on this image, because the
 # runtime flushes orchestration.db, the worktree metadata and terminal history
 # on the way out. Wait for it. A SIGKILL here is how profiles get corrupted, so
@@ -128,6 +154,7 @@ esac
 # After an unclean stop, Chromium's lock names a pid that no longer exists and
 # Orca exits 3 forever. No live owner reached this line, so clearing is safe.
 clear_singleton
+clear_stale_x
 
 # --- go --------------------------------------------------------------------
 # Startup commands run with no TTY and must not hold the dispatcher, so

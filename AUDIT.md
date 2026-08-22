@@ -385,6 +385,33 @@ pass on the fixed one.
 The rule this leaves behind: **a startup command must exit 0 on the kit's own
 default configuration.** "Not configured" is a success case, not an error.
 
+### 6.2 The runtime came up once, then never again
+
+Orca starts its own Xvfb and leaves `/tmp/.X99-lock` behind. That file is in the
+container filesystem, so it survives `sbx stop` and a container restart — the
+Xvfb process does not. On the next start Orca sees the lock, concludes the
+display is taken, does not spawn a server, and Electron exits:
+
+```
+Missing X server or $DISPLAY
+The platform failed to initialize.  Exiting.
+```
+
+Reproduced deterministically: first start ready → `docker restart` → the lock is
+still there with no process behind it → second start fails with exactly that
+log → `rm /tmp/.X99-lock` alone → ready again. The socket
+`/tmp/.X11-unix/X99` is harmless.
+
+This is why the symptom looked like "it worked when I created the sandbox and
+stopped working later": a fresh sandbox has no lock.
+
+`orca-serve` now clears X locks whose pid is gone, next to the Chromium
+SingletonLock it already cleared — a live X server keeps its display. Gate 7
+restarts the container and asserts the runtime comes back.
+
+Five of the first six gates create a container, use it, and destroy it. None of
+them restarted one, which is the single most ordinary thing a user does.
+
 ## 8. Version this was checked on
 
 The kit pins **v1.4.187** (released 2026-08-21). The audit in sections 1–5 was
