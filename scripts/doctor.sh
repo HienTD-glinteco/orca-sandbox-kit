@@ -74,6 +74,14 @@ fi
 
 echo
 echo "profile"
+# `sbx exec` does not inherit the sandbox's kit environment -- ORCA_STATE_DIR and
+# ORCA_PROFILE_DIR are set for the agent session and the startup commands, not
+# for an exec. So report what is true on disk and treat the variables as a hint,
+# not as the answer.
+[ -n "${ORCA_PROFILE_DIR:-}${ORCA_STATE_DIR:-}" ] || \
+  echo "  note: run under 'sbx exec', which does not see the kit's environment;"
+[ -n "${ORCA_PROFILE_DIR:-}${ORCA_STATE_DIR:-}" ] || \
+  echo "        the checks below read the filesystem instead of ORCA_*_DIR."
 if [ -L "${HOME}/.config/orca" ]; then
   target="$(readlink "${HOME}/.config/orca")"
   if [ -d "$target" ] && [ -w "$target" ]; then
@@ -84,7 +92,10 @@ if [ -L "${HOME}/.config/orca" ]; then
 elif [ -n "${ORCA_PROFILE_DIR:-}" ]; then
   bad "ORCA_PROFILE_DIR=${ORCA_PROFILE_DIR} is set but the profile is not bound -- run 'orca-profile bind'"
 else
-  warn "profile is inside the sandbox -- 'sbx rm' takes it (see 'orca-profile bind' or ORCA_STATE_DIR)"
+  warn "profile is inside the sandbox -- 'sbx rm' takes it"
+  echo "        If you did set ORCA_PROFILE_DIR at create time, the bind did not"
+  echo "        happen: check 'orca-profile status' in an agent session, where the"
+  echo "        variable is actually visible."
 fi
 echo "  reminder: run 'orca-serve stop' before 'sbx rm'. Orca flushes its"
 echo "  project registry on shutdown; a kill loses whatever was still buffered."
@@ -101,7 +112,9 @@ if [ -n "${ORCA_STATE_DIR:-}" ]; then
     bad "ORCA_STATE_DIR=${ORCA_STATE_DIR} does not exist -- mount it at create time"
   fi
 else
-  warn "ORCA_STATE_DIR unset -- 'sbx rm' would take the profile, pairing keys and worktree metadata with it"
+  warn "no ORCA_STATE_DIR visible here (an 'sbx exec' does not inherit it)"
+  echo "        Snapshots are only configured if you set it at create time; check"
+  echo "        with 'sbx exec -it orca -- printenv ORCA_STATE_DIR' or in the agent."
 fi
 
 echo
@@ -138,7 +151,8 @@ if pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" >/dev/null 2>&1; then
   n="$(orca worktree list --json 2>/dev/null | jq -r '.result.worktrees | length' 2>/dev/null)"
   [ -n "${n:-}" ] && [ "$n" != "null" ] && ok "${n} worktree(s)"
 else
-  warn "runtime not running -- start it with 'orca-serve'"
+  warn "runtime not running -- nothing answers on the pairing port until it is"
+  echo "        Start it: 'orca-serve'. Expected right after 'make down'."
 fi
 
 echo

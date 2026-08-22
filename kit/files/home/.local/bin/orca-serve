@@ -37,8 +37,11 @@ runtime_pids() {
     [ -n "$p" ] && alive "$p" && out="$p"
   fi
   # pgrep never matches a zombie: it has no cmdline left to match against.
+  # `|| true`: grep exits 1 when there are no pids, and under `set -e` that
+  # kills the caller at `pids="$(runtime_pids)"` -- so `orca-serve stop` with
+  # nothing running exited 1 without printing anything at all.
   printf '%s\n%s\n' "$out" "$(pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" 2>/dev/null || true)" \
-    | grep -E '^[0-9]+$' | sort -u
+    | grep -E '^[0-9]+$' | sort -u || true
 }
 
 clear_singleton() {

@@ -413,6 +413,17 @@ Declared in `kit/spec.yaml` under `environment.variables`. Set them there before
 creating the sandbox, or pass `-e NAME=value` to `sbx run` (sbx 0.39.0+). They
 are read by the kit's scripts inside the sandbox.
 
+**`sbx exec` does not inherit them.** They apply to the agent session and to the
+kit's startup commands, so a command you run with `sbx exec` — which is most
+`make` targets — sees them unset. That is why `make doctor` reports
+`ORCA_STATE_DIR` missing even when you set it at create time; the checks read
+the filesystem instead. To see the real values:
+
+```bash
+sbx exec -it orca -- printenv ORCA_STATE_DIR ORCA_PROFILE_DIR
+sbx exec orca -- orca-profile status      # what is actually bound
+```
+
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `ORCA_PORT` | `6768` | port the runtime binds and the kit publishes |
@@ -513,6 +524,8 @@ make logs
 | Symptom | Cause |
 | --- | --- |
 | `Missing X server or $DISPLAY` in the log, only after a restart | a stale `/tmp/.X<n>-lock` outlived its Xvfb. Fixed in `orca-serve`; on an older kit, `sbx exec orca -- rm -f /tmp/.X99-lock` then `orca-serve` |
+| `make down` exits 1 with no output | fixed: `runtime_pids` ended in a `grep` that exits 1 when nothing matches, and `set -e` killed the script before it could say "not running" |
+| `doctor` says `ORCA_STATE_DIR unset` when you set it | `sbx exec` does not inherit the kit environment (§12a). Check with `orca-profile status`, not the variable |
 | pairing code still says `127.0.0.1` after setting a tunnel address | the runtime is advertising the old address — `orca-pair --status` shows the truth. Fixed; on an older kit the env default was beating the file |
 | `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
 | the sandbox stops on its own after a few minutes | `sbx` reaps it when no agent session is attached; the headless runtime is not one. `make up` (tmux) or keep `make attach` open |
