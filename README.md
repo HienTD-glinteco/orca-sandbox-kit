@@ -32,6 +32,7 @@ Then, day to day:
 
 ```bash
 make up                              # start the sandbox (no agent TUI)
+make hold                            # keep sbx from stopping it when idle
 make attach                          # ...or start it and open the agent TUI
 make session NAME=fix-login          # a worktree + an agent
 make sessions                        # what every agent is doing

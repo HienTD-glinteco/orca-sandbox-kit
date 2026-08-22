@@ -80,7 +80,25 @@ policy:
 # The runtime is a kit startup command, so it comes up on its own.
 up:
 	sbx run --name $(SANDBOX) --detached
-	@echo "started; 'make pair' once it is ready"
+	@echo "started; 'make hold' to keep it up, then 'make pair'"
+
+## hold: keep the sandbox from being stopped when nothing is attached
+# sbx 0.39.0 stops a sandbox once no session is attached, and exposes no idle
+# setting (`sbx daemon` has none, `sbx diagnose` reports none, there is no
+# `sbx settings`). A headless Orca runtime is not a session, so the sandbox goes
+# down under it. This parks one trivial exec session to prevent that. Verified:
+# an attached `sleep` is not reaped.
+hold:
+	@if pgrep -f "sbx exec $(SANDBOX) -- sleep infinity" >/dev/null 2>&1; then \
+	  echo "already holding $(SANDBOX)"; \
+	else \
+	  nohup sbx exec $(SANDBOX) -- sleep infinity >/dev/null 2>&1 & \
+	  echo "holding $(SANDBOX) (make unhold to release)"; \
+	fi
+
+## unhold: release the holder, letting sbx stop the sandbox when idle
+unhold:
+	@pkill -f "sbx exec $(SANDBOX) -- sleep infinity" && echo "released $(SANDBOX)" || echo "not holding $(SANDBOX)"
 
 ## attach: re-attach to the existing sandbox -- opens the agent TUI
 attach:
@@ -245,4 +263,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off up stop
+        preview-ports-off up stop hold unhold
