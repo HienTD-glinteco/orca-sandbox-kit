@@ -94,7 +94,7 @@ changed later. Give it a name once, and afterwards the name is the whole command
 
 ```bash
 # once
-sbx run claude --name orca --template orca-sandbox-template:v1.4.185 \
+sbx run claude --name orca --template orca-sandbox-template:v1.4.187 \
   --kit ./kit/ --publish 6768:6768 ~/work/project-a ~/work/project-b ~/reference:ro
 
 # every time after that, from any directory
@@ -134,7 +134,7 @@ Both fixes below put that state on a **host-mounted** directory. Mount it at
 create time, exactly like a project — it keeps its host path inside the sandbox:
 
 ```bash
-sbx run claude --name orca --template orca-sandbox-template:v1.4.185 --kit ./kit/ \
+sbx run claude --name orca --template orca-sandbox-template:v1.4.187 --kit ./kit/ \
   --publish 6768:6768 ~/work/project-a ~/orca-profile
 ```
 
@@ -342,7 +342,7 @@ make upgrade-watch APPLY=1         # daily check, in the background
 sbx exec orca -- orca-upgrade rollback
 ```
 
-Verified: v1.4.185 → v1.4.187 in a live sandbox — tag and asset digest resolved
+Verified: v1.4.187 → v1.4.187 in a live sandbox — tag and asset digest resolved
 from the GitHub release API, sha256 checked, previous build kept for rollback,
 runtime stopped and restarted.
 

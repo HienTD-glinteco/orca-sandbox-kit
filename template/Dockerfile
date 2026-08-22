@@ -20,11 +20,11 @@
 ARG BASE_TEMPLATE=docker/sandbox-templates:claude-code
 FROM ${BASE_TEMPLATE}
 
-ARG ORCA_VERSION=v1.4.185
-# sha256 of the v1.4.185 orca-linux.AppImage. Bump both together, or set to
+ARG ORCA_VERSION=v1.4.187
+# sha256 of the v1.4.187 orca-linux.AppImage. Bump both together, or set to
 # `skip` to bypass (not recommended -- Orca has no headless --version, so the
 # pinned tag plus this digest is the only audit trail you get).
-ARG ORCA_SHA256=48d8c9cbe6ce7013273761fa73e4ed56724b12ed644c524b4ad73d078e56a30b
+ARG ORCA_SHA256=cf8fb8fccb5f573f0601f76a5e2bc69692752ac7ae9381fd2ac9947a4e27f075
 
 # Coding agents Orca can launch in a worktree. Orca finds an agent by looking for
 # its binary name on PATH -- `opencode` for opencode, `pi` for pi -- so installing

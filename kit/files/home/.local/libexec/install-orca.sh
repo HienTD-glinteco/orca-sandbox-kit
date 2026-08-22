@@ -10,8 +10,8 @@
 # app but must not be able to replace it.
 set -euo pipefail
 
-ORCA_VERSION="${ORCA_VERSION:-v1.4.185}"
-ORCA_SHA256="${ORCA_SHA256:-48d8c9cbe6ce7013273761fa73e4ed56724b12ed644c524b4ad73d078e56a30b}"
+ORCA_VERSION="${ORCA_VERSION:-v1.4.187}"
+ORCA_SHA256="${ORCA_SHA256:-cf8fb8fccb5f573f0601f76a5e2bc69692752ac7ae9381fd2ac9947a4e27f075}"
 ORCA_PREFIX="${ORCA_PREFIX:-/opt/orca}"
 PKG_DIR="${PKG_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/packages}"
 

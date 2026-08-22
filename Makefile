@@ -7,9 +7,9 @@
 SHELL := /bin/bash
 
 SANDBOX      ?= orca
-TEMPLATE     ?= orca-sandbox-template:v1.4.185
+TEMPLATE     ?= orca-sandbox-template:v1.4.187
 BASE         ?= docker/sandbox-templates:claude-code
-ORCA_VERSION ?= v1.4.185
+ORCA_VERSION ?= v1.4.187
 ORCA_PORT    ?= 6768
 AGENT        ?= claude
 # sessions to compare in `make bench`

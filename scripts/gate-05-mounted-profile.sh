@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="${IMAGE:-orca-sandbox-template:v1.4.185}"
+IMAGE="${IMAGE:-orca-sandbox-template:v1.4.187}"
 A="orca-gate5a-$$"; B="orca-gate5b-$$"
 TIMEOUT="${TIMEOUT:-180}"
 HOSTDIR="$(mktemp -d)"

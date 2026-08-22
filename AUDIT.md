@@ -358,7 +358,20 @@ is understated on both sides equally, and the N-sandbox agents self-updated
 (`opencode` 1.18.19 → 1.18.21) while the Orca-launched ones used the baked
 binary.
 
-## 8. Reproducing this
+## 8. Version this was checked on
+
+The kit pins **v1.4.187** (released 2026-08-21). The audit in sections 1–5 was
+carried out on **v1.4.185**, and all five gates were re-run on v1.4.187 after the
+bump — the sha256 in `install-orca.sh` was verified against a download taken
+independently of the release API, and cross-checked against the sha512 that
+electron-builder recorded in `latest-linux.yml` at build time, which is a
+separately produced value rather than a restatement of the same one.
+
+The benchmark numbers in section 7 were measured on v1.4.185 and were not
+re-taken; nothing in that release changed the agents, which are ~90 % of what it
+measures.
+
+## 9. Reproducing this
 
 ```bash
 make template   # builds on docker/sandbox-templates:claude-code, verifies the sha256,

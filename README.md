@@ -18,9 +18,10 @@ The sandbox is already the security boundary. Orca is installed into it — as a
 [kit](https://docs.docker.com/ai/sandboxes/customize/kits/), or both. No nested
 container, nothing to keep in sync.
 
-Every decision here was tested against Orca **v1.4.185** running in
-`docker/sandbox-templates:claude-code` (Ubuntu 26.04). What was measured, and
-what the usual advice gets wrong, is in [AUDIT.md](AUDIT.md).
+The kit pins Orca **v1.4.187** on `docker/sandbox-templates:claude-code`
+(Ubuntu 26.04); all five gates pass on it. The audit itself was carried out on
+v1.4.185 — what was measured on which build, what the usual advice gets wrong,
+and one measurement mistake of mine, are in [AUDIT.md](AUDIT.md).
 
 ## Two ways in
 
@@ -38,13 +39,13 @@ already in it.
 ```bash
 make template          # docker build on top of docker/sandbox-templates:claude-code
 make template-load     # docker image save | sbx template load   (no registry needed)
-#sbx run claude --template orca-sandbox-template:v1.4.185 --kit ./kit/
+#sbx run claude --template orca-sandbox-template:v1.4.187 --kit ./kit/
 ```
 
 Then, from the host:
 
 ```bash
-sbx run claude --template orca-sandbox-template:v1.4.185 --kit ./kit/ \
+sbx run claude --template orca-sandbox-template:v1.4.187 --kit ./kit/ \
   --publish 6768:6768 ~/work/project-a ~/work/project-b ~/reference:ro
 
 sbx exec orca -- orca-projects add /home/you/work/project-a /home/you/work/project-b
@@ -225,7 +226,7 @@ In a live sandbox:
 ```bash
 make upgrade-check                  # orca-upgrade check   -- exit 10 if newer
 make upgrade                        # download, verify, swap, restart
-make upgrade TO=v1.4.185            # or pin a tag
+make upgrade TO=v1.4.185            # or pin an older tag
 make upgrade-watch APPLY=1          # check daily in the background
 sbx exec orca -- orca-upgrade rollback
 ```

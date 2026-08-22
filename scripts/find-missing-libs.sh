@@ -11,7 +11,7 @@
 set -euo pipefail
 
 BASE="${1:-docker/sandbox-templates:claude-code}"
-VERSION="${2:-v1.4.185}"
+VERSION="${2:-v1.4.187}"
 NAME="orca-libscan-$$"
 
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }

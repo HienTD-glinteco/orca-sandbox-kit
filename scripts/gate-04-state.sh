@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="${IMAGE:-orca-sandbox-template:v1.4.185}"
+IMAGE="${IMAGE:-orca-sandbox-template:v1.4.187}"
 A="orca-gate4a-$$"; B="orca-gate4b-$$"
 VOL="orca-gate4-state-$$"
 TIMEOUT="${TIMEOUT:-180}"

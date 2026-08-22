@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="${IMAGE:-orca-sandbox-template:v1.4.185}"
+IMAGE="${IMAGE:-orca-sandbox-template:v1.4.187}"
 N="${N:-4}"
 AGENT="${AGENT:-opencode}"
 TIMEOUT="${TIMEOUT:-180}"

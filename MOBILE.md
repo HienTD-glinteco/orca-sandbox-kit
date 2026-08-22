@@ -69,6 +69,61 @@ WebSocket upgrade — the one capability a reverse proxy in front of Orca needs.
 A `quick` URL is public for as long as it lives. For anything beyond a debugging
 session, use a named tunnel with Cloudflare Access in front of the hostname.
 
+### Putting Cloudflare Access in front of it
+
+Two dialogs ask for different things and it is easy to fill in the wrong one.
+
+**Tunnel → Public Hostname → Service** is where an origin goes:
+
+| Field | Value | Why |
+| --- | --- | --- |
+| Type | **HTTP** | measured: the runtime answers plain `HTTP/1.1 200` on 6768 and has no TLS of its own. TLS is Cloudflare↔client only |
+| URL | `localhost:6768` | cloudflared runs on the **host**, and `sbx ports --publish 6768:6768` puts the sandbox port on the host's loopback. The sandbox's own IP is not reachable from cloudflared |
+| Path | leave empty | the web client is `/web-index.html` and the WebSocket upgrade is on `/`; both are the same origin |
+
+**Access → Application** asks for the **public** hostname (`orca.example.com`) —
+no internal address anywhere in that form.
+
+Also turn on **WebSockets** for the zone (Network → WebSockets). The control
+channel is a WS upgrade on `/`, verified here: `HTTP/1.1 101 Switching
+Protocols`. Without it you get a working web page and a client that never
+connects.
+
+Then point the runtime at the public name. It normalises the scheme itself —
+verified:
+
+```bash
+sbx exec orca -- orca-pair --set https://orca.example.com
+# advertisedEndpoint becomes wss://orca.example.com, pairing.available true
+```
+
+**The part that will bite you: Access is built for browsers.** An
+unauthenticated request is redirected to the identity-provider login, and the
+Orca desktop/mobile client cannot complete an interactive SSO redirect. Cloudflare's
+answer for non-browser clients is a service token sent as
+`CF-Access-Client-Id` / `CF-Access-Client-Secret` headers, with the policy
+action set to **Service Auth** — but the Orca CLI exposes no way to attach
+custom headers to a paired environment, so there is no obvious place to put
+them. Three ways out, in the order I would try them:
+
+1. **WARP + an Allow policy scoped to your enrolled devices.** Identity travels
+   at the network layer, so the native client needs no headers and the whole
+   hostname stays protected. This is the option that actually guards the
+   WebSocket.
+2. **Access on the hostname, browser client only.** Use
+   `pairing.webClientUrl` from a browser and accept that the native app will not
+   connect.
+3. **No Access, pairing only.** Which is where you started: the pairing URL
+   carries the device token and the E2EE key, so the channel is still
+   end-to-end encrypted and unpaired callers get nothing. Access would have
+   added a second gate in front of it, not the only one.
+
+Not verified here: none of this could be exercised end to end, because
+cloudflared cannot run inside the sandbox (see above) and there is no
+Cloudflare account wired into this environment. The origin, protocol, port,
+WebSocket upgrade and advertised-address handling **are** measured; the Access
+behaviour is from Cloudflare's documented model.
+
 ## Option B — Tailscale on the host
 
 Upstream's own recommendation is a Tailscale address. Run it on the host, for
