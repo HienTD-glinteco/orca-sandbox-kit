@@ -321,7 +321,7 @@ it.
 To reach those servers from the host:
 
 ```bash
-make preview-ports                                        # 3100..3119
+make preview-ports                                        # 3100..3109
 make preview-ports PREVIEW_PORT_BASE=3100 PREVIEW_PORT_END=3103
 make preview-ports-off
 ```
@@ -419,7 +419,7 @@ Override on the command line: `make run SANDBOX=orca2`.
 | `ORCA_VERSION` | `v1.4.187` | `template` |
 | `ORCA_PORT` | `6768` | `run`, `ports`, `tunnel` |
 | `AGENT` | `claude` | `run` — must match the template's base variant |
-| `PREVIEW_PORT_BASE` / `_END` | `3100` / `3119` | `preview-ports` |
+| `PREVIEW_PORT_BASE` / `_END` | `3100` / `3109` | `preview-ports` |
 | `N` | `4` | `bench` |
 | `PROJECTS` | — | `run` — quoted list of host paths |
 | `PATHS` | — | `projects` |
