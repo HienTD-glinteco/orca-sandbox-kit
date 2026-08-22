@@ -167,7 +167,7 @@ sed -i "s/^PORT=.*/PORT=$PORT/" .env  # silent no-op when .env has no PORT line
 you do not publish with `docker -p` at all: the kit declares
 `ports: [{container: 6768}]`, and the host pins it with
 `sbx ports <sandbox> --publish 6768:6768`. Preview ports work the same way. The
-kit defaults to a 20-port range and documents it in [SETUP.md](SETUP.md).
+kit defaults to a 20-port range and documents it in [GUIDE.md](GUIDE.md).
 
 ### 2.10 `make g++ python3` for "compiling node-pty" is not needed
 
@@ -193,7 +193,7 @@ Each of these is handled in the kit, and each is a real failure mode:
 | GitHub asset `HEAD` → 401 | through a credential-injecting proxy a `curl -I` on a release asset returns 401 and reads as a firewall block | installer only does GET; documented |
 | Pairing offer is a credential | it carries a device token and E2EE key material | `orca-pair` says so before printing it |
 | Secrets in saved templates | `sbx template save` captures the whole filesystem, secrets included | documented; use `sbx secret set` |
-| Governance precedence | with org governance active, kit `allow` rules are ignored and only org rules grant access | documented in SETUP.md |
+| Governance precedence | with org governance active, kit `allow` rules are ignored and only org rules grant access | documented in GUIDE.md §12c |
 
 ## 4. Corrected decisions
 
