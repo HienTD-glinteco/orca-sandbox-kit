@@ -130,25 +130,64 @@ files survive. So by default a recreate costs you the Orca profile: paired
 devices, project list, worktree metadata, terminal history, the preview-port
 ledger.
 
-The fix is to keep a snapshot on a **host-mounted** directory. Mount one at
-create time, exactly like a project:
+Both fixes below put that state on a **host-mounted** directory. Mount it at
+create time, exactly like a project — it keeps its host path inside the sandbox:
 
 ```bash
 sbx run claude --name orca --template orca-sandbox-template:v1.4.185 --kit ./kit/ \
-  --publish 6768:6768 ~/work/project-a ~/orca-state
+  --publish 6768:6768 ~/work/project-a ~/orca-profile
 ```
 
-Set `ORCA_STATE_DIR` to that path (in `kit/spec.yaml`, or `-e` at create time),
-then:
+### 5a. Mount the profile (preferred)
+
+Keep the live profile on the mount. Nothing to snapshot, nothing to restore, and
+nothing to forget to run: the sandbox becomes disposable.
 
 ```bash
+# ORCA_PROFILE_DIR=/home/you/orca-profile   (kit/spec.yaml, or -e at create time)
+sbx exec orca -- orca-profile bind        # or let the kit's startup command do it
+sbx exec orca -- orca-profile status
+```
+
+`orca-profile` moves `~/.config/orca` and `~/.config/orca-kit` onto the mount and
+symlinks them back. The kit runs `orca-profile auto` as its **first** startup
+command, before the runtime opens the profile, and it is idempotent — a restart
+prints `already bound` and changes nothing.
+
+Verified end to end (gate 5): sandbox A binds, pairs and registers a project;
+A is **destroyed**; a fresh sandbox B mounts the same directory and comes up with
+a byte-identical E2EE public key and the same project list, with no restore step
+anywhere.
+
+Two things to get right:
+
+- **Ownership.** The mount arrives owned by your host user. The sandbox runs as
+  `agent`, uid 1000. If your host uid is not 1000, chown it on the host or
+  nothing below the symlink is writable — and it surfaces as a confusing
+  Chromium crash, not a permission error. `orca-profile` checks and says so.
+- **Where the host directory lives.** Orca creates a unix socket inside its
+  profile (`daemon/daemon-v36.sock`). That works on a Linux bind mount —
+  verified — but host file sharing on macOS/Windows does not always support
+  unix sockets. On those hosts prefer the snapshot route below.
+
+Add `--with-creds` to put `~/.claude`, opencode and pi credentials on the mount
+too, so a recreated sandbox does not need re-authenticating. That is live API
+credentials on your host disk; `sbx secret set` is the better answer for tokens.
+
+### 5b. Snapshot the profile (fallback)
+
+If you cannot mount a directory the profile can live on, snapshot into one:
+
+```bash
+# ORCA_STATE_DIR=/home/you/orca-state
 sbx exec orca -- orca-state save            # before a risky change, or on a schedule
 sbx exec orca -- orca-state list
 ```
 
-On a **fresh** sandbox the kit's startup command runs `orca-state auto-restore`
-before the runtime starts, so a recreate comes back as it was. It is a no-op
-when a profile already exists, so ordinary restarts never clobber live state.
+On a **fresh** sandbox the kit runs `orca-state auto-restore` before the runtime
+starts, so a recreate comes back as it was. It is a no-op when a profile already
+exists — including one the bind in 5a just put there — so the two mechanisms do
+not fight, and ordinary restarts never clobber live state.
 
 What is verified to survive (gate 4): the runtime's **E2EE keypair**, so an
 already-paired phone reconnects without re-pairing; the paired-device registry;
@@ -163,10 +202,11 @@ A snapshot includes agent credentials (`~/.claude` and friends) unless you set
 `ORCA_STATE_SKIP_CREDS=1`. That makes the file secrets-at-rest on your host —
 `chmod 600` is applied, but prefer `sbx secret set` for tokens.
 
-One direction-of-travel caveat: restoring a snapshot into a **newer** Orca is
-fine (new builds migrate old state on load). Restoring into an **older** one is
-not — a newer build rewrites `orca-data.json` and the older build can silently
-drop fields. `orca-state` records the version next to each snapshot and warns.
+One direction-of-travel caveat, and it applies to both routes: moving state into
+a **newer** Orca is fine (new builds migrate old state on load). Moving it into
+an **older** one is not — a newer build rewrites `orca-data.json` and the older
+build can silently drop fields. `orca-state` records the version next to each
+snapshot and warns; `orca-upgrade` refuses a downgrade without `--force`.
 
 ## 6. Several projects in one sandbox
 
@@ -288,3 +328,59 @@ Common outcomes:
 
 Install and startup output is only shown during `sbx run` / `sbx create` and is
 not retained. To see it again: `sbx rm orca && sbx run claude --kit ./kit/`.
+
+## 11. Upgrading Orca in a live sandbox
+
+Orca's built-in updater only runs in the desktop GUI, so a headless runtime
+never updates itself. `orca-upgrade` is the headless equivalent:
+
+```bash
+make upgrade-check                 # exit 10 when a newer release exists
+make upgrade                       # download, verify, swap, restart
+make upgrade TO=v1.4.187           # pin a tag
+make upgrade-watch APPLY=1         # daily check, in the background
+sbx exec orca -- orca-upgrade rollback
+```
+
+Verified: v1.4.185 → v1.4.187 in a live sandbox — tag and asset digest resolved
+from the GitHub release API, sha256 checked, previous build kept for rollback,
+runtime stopped and restarted.
+
+Four things it deliberately refuses or warns about:
+
+- **Live terminals.** Replacing the binary stops every agent terminal in the
+  sandbox. `apply` refuses while any worktree has one, unless you pass `--force`.
+  This is also why the daily watcher only *reports* by default: with
+  `ORCA_UPGRADE_APPLY=1` it will still decline rather than kill an agent at 3am,
+  and the refusal lands in `~/.local/state/orca/upgrade.log`.
+- **Downgrades.** A newer build rewrites `orca-data.json` in the current schema
+  and an older one can silently drop fields. `apply --to` an older tag exits
+  unless forced, and tells you to snapshot first.
+- **What the digest proves.** The bytes and the digest both come from the GitHub
+  API, so it catches a corrupted or truncated download, not a compromised
+  publisher. Pass `--sha256 <hex>` to pin a value you obtained independently.
+- **New sandboxes still start on the old version.** The upgrade changes this
+  sandbox only. It prints the `ORCA_VERSION`/`ORCA_SHA256` pair to paste into
+  `template/Dockerfile` and `install-orca.sh`, then `make template template-load`.
+
+Rollback keeps the previous build under `/opt/orca/squashfs-root.prev` (~600 MB).
+Set `ORCA_UPGRADE_KEEP_PREVIOUS=0` if you would rather have the disk.
+
+## 12. Stopping
+
+Always stop the runtime before removing a sandbox:
+
+```bash
+make down          # sbx exec orca -- orca-serve stop
+sbx rm orca
+```
+
+Orca flushes its project registry, worktree metadata and terminal history on
+shutdown; `sbx rm` is a kill, and whatever has not been flushed is gone — a
+mounted profile does not save you from this. The first run of gate 5 failed for
+exactly this reason: the E2EE keypair survived (it is written on creation) and
+the project list did not.
+
+A clean stop is slow — measured at **62 s** on a runtime that had been working,
+2–3 s on a freshly started one. `orca-serve stop` waits up to 120 s
+(`ORCA_STOP_GRACE`) before escalating to SIGKILL, and says so if it has to.

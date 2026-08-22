@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Keep Orca's state on a host-mounted directory instead of inside the sandbox.
+#
+#   orca-profile bind [--dir DIR] [--with-creds]   move state out, symlink it back
+#   orca-profile status
+#   orca-profile unbind                            copy state back into the sandbox
+#
+# `sbx rm` deletes everything inside a sandbox. Mounting the profile means the
+# sandbox becomes disposable: recreate it and the runtime comes back with the
+# same identity, the same paired clients, the same projects and worktrees --
+# with no snapshot step and nothing to restore.
+#
+# Mount the directory the way you mount a project, so it keeps its host path:
+#   sbx run claude --name orca ... ~/work/project-a ~/orca-profile
+#   ORCA_PROFILE_DIR=/home/you/orca-profile
+set -euo pipefail
+
+DIR="${ORCA_PROFILE_DIR:-}"
+STATE="${HOME}/.local/state/orca"
+
+# What moves. `orca` is Electron's userData: the E2EE keypair, the paired-device
+# registry, worktree metadata, terminal history, orchestration.db. `orca-kit` is
+# this kit's own ledger: registered projects, preview-port reservations, the
+# advertised pairing address.
+LINKS=("${HOME}/.config/orca:orca" "${HOME}/.config/orca-kit:orca-kit")
+# Opt-in, because these are live API credentials sitting on the host disk.
+CRED_LINKS=("${HOME}/.claude:claude" "${HOME}/.config/opencode:opencode"
+            "${HOME}/.local/share/opencode:opencode-share" "${HOME}/.pi:pi")
+
+die() { echo "orca-profile: $*" >&2; exit 1; }
+
+check_dir() {
+  [ -n "$DIR" ] || die "no profile directory (set ORCA_PROFILE_DIR or pass --dir)"
+  [ -d "$DIR" ] || die "'${DIR}' does not exist -- mount it when you create the sandbox:
+  sbx run claude --name orca ... ~/work/project ${DIR}"
+  # A host mount arrives with the host user's ownership. Same uid, or nothing
+  # below this line works -- and it fails as a confusing Chromium crash, not as
+  # a permission error, so check it here.
+  [ -w "$DIR" ] || die "'${DIR}' is not writable by $(id -un) (uid $(id -u)).
+  The host directory belongs to uid $(stat -c %u "$DIR"). Chown it on the host."
+}
+
+# Orca must not be running: we are moving the directory it has open.
+stop_runtime() { command -v orca-serve >/dev/null 2>&1 && orca-serve stop >/dev/null 2>&1 || true; }
+
+link_one() {
+  local src="$1" name="$2" dest="${DIR}/$2"
+  # Already bound, and to the right place: nothing to do. This runs on every
+  # sandbox start.
+  if [ -L "$src" ] && [ "$(readlink -f "$src")" = "$(readlink -f "$dest")" ]; then
+    echo "  ${name}: already bound"
+    return 0
+  fi
+  # An empty local directory is not content -- orca-serve mkdir -p's its config
+  # dir on every invocation, including `stop`, so without this every sandbox
+  # start would "rescue" an empty directory into .local/state and litter it.
+  if [ -d "$src" ] && [ ! -L "$src" ] && [ -z "$(ls -A "$src" 2>/dev/null)" ]; then
+    rmdir "$src" 2>/dev/null || true
+  fi
+
+  if [ -e "$dest" ] && [ ! -L "$src" ] && [ -e "$src" ]; then
+    # Both sides have content. The mount is the durable one, so it wins -- but
+    # do not delete what was here; a sandbox that started before the mount was
+    # added may hold the only copy of something.
+    local keep="${STATE}/replaced-${name}-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$STATE"; mv "$src" "$keep"
+    echo "  ${name}: mount wins; sandbox copy kept at ${keep}"
+  elif [ ! -e "$dest" ] && [ -e "$src" ] && [ ! -L "$src" ]; then
+    mv "$src" "$dest"
+    echo "  ${name}: moved into the mount"
+  elif [ ! -e "$dest" ]; then
+    mkdir -p "$dest"
+    echo "  ${name}: created empty in the mount"
+  else
+    rm -f "$src"
+    echo "  ${name}: bound"
+  fi
+  rm -rf "$src"
+  mkdir -p "$(dirname "$src")"
+  ln -s "$dest" "$src"
+}
+
+cmd_bind() {
+  local with_creds=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) DIR="$2"; shift 2 ;;
+      --with-creds) with_creds=1; shift ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  check_dir
+  stop_runtime
+  chmod 700 "$DIR" 2>/dev/null || true
+  echo "orca-profile: binding to ${DIR}"
+  local pair
+  for pair in "${LINKS[@]}"; do link_one "${pair%%:*}" "${pair##*:}"; done
+  if [ "$with_creds" = "1" ] || [ "${ORCA_PROFILE_WITH_CREDS:-0}" = "1" ]; then
+    echo "orca-profile: agent credentials are going on the host disk too"
+    for pair in "${CRED_LINKS[@]}"; do link_one "${pair%%:*}" "${pair##*:}"; done
+  fi
+  echo "orca-profile: done -- this sandbox is now disposable"
+}
+
+cmd_unbind() {
+  check_dir
+  stop_runtime
+  local pair src dest
+  for pair in "${LINKS[@]}" "${CRED_LINKS[@]}"; do
+    src="${pair%%:*}"; dest="${DIR}/${pair##*:}"
+    [ -L "$src" ] || continue
+    rm -f "$src"
+    [ -e "$dest" ] && cp -a "$dest" "$src"
+    echo "  ${pair##*:}: copied back into the sandbox"
+  done
+  echo "orca-profile: unbound (the mount still holds a copy)"
+}
+
+cmd_status() {
+  echo "ORCA_PROFILE_DIR: ${DIR:-(unset)}"
+  if [ -n "$DIR" ] && [ -d "$DIR" ]; then
+    echo "mount:            $(du -sh "$DIR" 2>/dev/null | cut -f1) at ${DIR}"
+  elif [ -n "$DIR" ]; then
+    echo "mount:            MISSING -- '${DIR}' does not exist in this sandbox"
+  fi
+  local pair src
+  for pair in "${LINKS[@]}" "${CRED_LINKS[@]}"; do
+    src="${pair%%:*}"
+    if [ -L "$src" ]; then printf '  %-28s -> %s\n' "${src/#$HOME/~}" "$(readlink "$src")"
+    elif [ -e "$src" ]; then printf '  %-28s   in the sandbox (lost on `sbx rm`)\n' "${src/#$HOME/~}"
+    fi
+  done
+}
+
+case "${1:-status}" in
+  bind)   shift; cmd_bind "$@" ;;
+  unbind) shift; cmd_unbind ;;
+  status) shift; cmd_status ;;
+  # Startup hook: bind when a directory is configured, stay silent otherwise.
+  auto)   [ -n "$DIR" ] || { echo "orca-profile: no ORCA_PROFILE_DIR, skipping"; exit 0; }
+          cmd_bind ;;
+  *) echo "usage: orca-profile [bind [--dir DIR] [--with-creds]|unbind|status|auto]" >&2; exit 2 ;;
+esac

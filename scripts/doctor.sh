@@ -73,6 +73,23 @@ if [ -s "$ledger" ]; then
 fi
 
 echo
+echo "profile"
+if [ -L "${HOME}/.config/orca" ]; then
+  target="$(readlink "${HOME}/.config/orca")"
+  if [ -d "$target" ] && [ -w "$target" ]; then
+    ok "profile is on a mount: ${target} -- this sandbox is disposable"
+  else
+    bad "profile points at ${target}, which is missing or not writable"
+  fi
+elif [ -n "${ORCA_PROFILE_DIR:-}" ]; then
+  bad "ORCA_PROFILE_DIR=${ORCA_PROFILE_DIR} is set but the profile is not bound -- run 'orca-profile bind'"
+else
+  warn "profile is inside the sandbox -- 'sbx rm' takes it (see 'orca-profile bind' or ORCA_STATE_DIR)"
+fi
+echo "  reminder: run 'orca-serve stop' before 'sbx rm'. Orca flushes its"
+echo "  project registry on shutdown; a kill loses whatever was still buffered."
+
+echo
 echo "state"
 if [ -n "${ORCA_STATE_DIR:-}" ]; then
   if [ -d "$ORCA_STATE_DIR" ]; then
@@ -85,6 +102,15 @@ if [ -n "${ORCA_STATE_DIR:-}" ]; then
   fi
 else
   warn "ORCA_STATE_DIR unset -- 'sbx rm' would take the profile, pairing keys and worktree metadata with it"
+fi
+
+echo
+echo "orca version"
+if command -v orca-upgrade >/dev/null 2>&1; then
+  out="$(orca-upgrade check 2>/dev/null)" && ok "$(echo "$out" | tr '\n' ' ')" \
+    || warn "$(echo "$out" | tr '\n' ' ')"
+else
+  warn "orca-upgrade not installed"
 fi
 
 echo

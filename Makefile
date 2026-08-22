@@ -12,6 +12,8 @@ BASE         ?= docker/sandbox-templates:claude-code
 ORCA_VERSION ?= v1.4.185
 ORCA_PORT    ?= 6768
 AGENT        ?= claude
+# sessions to compare in `make bench`
+N            ?= 4
 
 .DEFAULT_GOAL := help
 
@@ -78,7 +80,8 @@ attach:
 # The FIRST path is the primary workspace; extras keep their host paths and are
 # always mounted directly, so --clone only isolates the first one.
 run:
-	sbx run $(AGENT) --template $(TEMPLATE) --kit ./kit/ 	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
+	sbx run $(AGENT) --name $(SANDBOX) --template $(TEMPLATE) --kit ./kit/ \
+	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
 
 ## run-notemplate: same, but let the kit install Orca at creation (nothing to build)
 run-notemplate:
@@ -157,18 +160,50 @@ state-list:
 	@test -n "$(STATE_DIR)" || { echo 'usage: make state-list STATE_DIR=/home/you/orca-state' >&2; exit 1; }
 	sbx exec $(SANDBOX) -- orca-state list "$(STATE_DIR)"
 
+## profile-bind: move the Orca profile onto a host-mounted dir (survives sbx rm)
+profile-bind:
+	@test -n "$(PROFILE_DIR)" || { echo 'usage: make profile-bind PROFILE_DIR=/home/you/orca-profile  (a HOST-mounted path)' >&2; exit 1; }
+	sbx exec $(SANDBOX) -- orca-profile bind --dir "$(PROFILE_DIR)" $(if $(WITH_CREDS),--with-creds,)
+
+## profile-status: is the profile inside the sandbox or on the host?
+profile-status:
+	sbx exec $(SANDBOX) -- orca-profile status
+
+## upgrade-check: is there a newer Orca release?
+upgrade-check:
+	sbx exec $(SANDBOX) -- orca-upgrade check
+
+## upgrade: install the newest Orca and restart the runtime -- make upgrade TO=v1.4.187
+upgrade:
+	sbx exec $(SANDBOX) -- orca-upgrade apply $(if $(TO),--to $(TO),)
+
+## upgrade-watch: check daily in the background -- make upgrade-watch APPLY=1
+upgrade-watch:
+	sbx exec $(SANDBOX) -- orca-upgrade watch $(if $(APPLY),--apply,)
+
+## down: stop the runtime cleanly -- ALWAYS do this before `sbx rm`
+# Orca flushes its project registry and worktree metadata on shutdown. `sbx rm`
+# is a kill; whatever has not been flushed is gone, mounted profile or not.
+down:
+	sbx exec $(SANDBOX) -- orca-serve stop
+
 ## doctor: check the sandbox-side setup
 doctor:
 	sbx exec $(SANDBOX) -- bash -s < scripts/doctor.sh
 
 # --------------------------------------------------------------- verify ---
 
-## verify: run all four gates in throwaway containers (no sbx needed)
+## verify: run all five gates in throwaway containers (no sbx needed)
 verify:
 	@./scripts/gate-01-serve.sh
 	@./scripts/gate-02-worktree-pty.sh
 	@./scripts/gate-03-multi.sh
 	@./scripts/gate-04-state.sh
+	@./scripts/gate-05-mounted-profile.sh
+
+## bench: measure N sandboxes vs one sandbox with N worktrees -- make bench N=4
+bench:
+	@N=$(N) ./scripts/bench-topology.sh
 
 ## libs: regenerate the package list for another base -- make libs BASE=debian:12
 libs:
@@ -177,4 +212,5 @@ libs:
 .PHONY: help template template-load template-push kit-validate kit-pack kit-push \
         policy run run-notemplate ports preview-ports pair address projects \
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
-        logs doctor verify libs state-save state-restore state-list
+        logs doctor verify bench libs state-save state-restore state-list \
+        profile-bind profile-status upgrade-check upgrade upgrade-watch down

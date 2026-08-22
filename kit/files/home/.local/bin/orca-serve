@@ -14,16 +14,99 @@ CFG="${HOME}/.config/orca-kit"
 
 mkdir -p "$STATE" "$CFG"
 
+# --- subcommands -----------------------------------------------------------
+# Bare `orca-serve` starts, because that is what the kit's startup command runs.
+# stop/restart exist for orca-upgrade, which has to put the runtime down before
+# it can replace the binary underneath it.
+CMD="${1:-start}"
+
+# A zombie answers `kill -0` -- it still has a pid, it just has no process left.
+# The recorded pid becomes a zombie whenever the runtime dies while its parent
+# shell is gone, and treating that as "running" is how this script silently
+# stops starting Orca on a sandbox restart.
+alive() {
+  local st
+  st="$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null || true)"
+  [ -n "$st" ] && [ "$st" != "Z" ]
+}
+
+runtime_pids() {
+  local p out=""
+  if [ -f "$PIDFILE" ]; then
+    p="$(cat "$PIDFILE" 2>/dev/null || true)"
+    [ -n "$p" ] && alive "$p" && out="$p"
+  fi
+  # pgrep never matches a zombie: it has no cmdline left to match against.
+  printf '%s\n%s\n' "$out" "$(pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" 2>/dev/null || true)" \
+    | grep -E '^[0-9]+$' | sort -u
+}
+
+clear_singleton() {
+  for d in "${HOME}/.config/orca" "${HOME}/.config/Orca"; do
+    rm -f "${d}/SingletonLock" "${d}/SingletonSocket" 2>/dev/null || true
+  done
+}
+
+# A clean Orca shutdown is slow -- measured at 62s on this image, because the
+# runtime flushes orchestration.db, the worktree metadata and terminal history
+# on the way out. Wait for it. A SIGKILL here is how profiles get corrupted, so
+# the grace period is generous and only expires as a last resort.
+STOP_GRACE="${ORCA_STOP_GRACE:-120}"
+
+stop_runtime() {
+  local main pids
+  main="$(cat "$PIDFILE" 2>/dev/null || true)"
+  pids="$(runtime_pids)"
+  if [ -z "$pids" ]; then echo "orca-serve: not running"; clear_singleton; return 0; fi
+
+  # Signal the top-level process only. Electron tears its own children down in
+  # order; TERM-ing the renderers and the GPU process directly races that.
+  if [ -n "$main" ] && kill -0 "$main" 2>/dev/null; then
+    kill "$main" 2>/dev/null || true
+  else
+    # shellcheck disable=SC2086
+    kill $pids 2>/dev/null || true
+  fi
+
+  local waited=0
+  while [ "$waited" -lt "$STOP_GRACE" ]; do
+    [ -z "$(runtime_pids)" ] && break
+    sleep 1; waited=$((waited + 1))
+    [ $((waited % 15)) -eq 0 ] && echo "orca-serve: still shutting down (${waited}s)"
+  done
+
+  if [ -n "$(runtime_pids)" ]; then
+    echo "orca-serve: no clean exit after ${STOP_GRACE}s, sending SIGKILL" >&2
+    echo "orca-serve: the profile may need a repair pass on next start" >&2
+    # shellcheck disable=SC2086
+    kill -9 $(runtime_pids) 2>/dev/null || true
+    sleep 1
+  else
+    echo "orca-serve: stopped cleanly in ${waited}s"
+  fi
+  rm -f "$PIDFILE"
+  clear_singleton
+}
+
+case "$CMD" in
+  stop)    stop_runtime; exit 0 ;;
+  restart) stop_runtime ;;
+  status)
+    if [ -n "$(runtime_pids)" ]; then echo "orca-serve: running (pid $(runtime_pids | tr '\n' ' '))"; exit 0
+    else echo "orca-serve: not running"; exit 1; fi ;;
+  start)   ;;
+  *) echo "usage: orca-serve [start|stop|restart|status]" >&2; exit 2 ;;
+esac
+
 # --- already running? ------------------------------------------------------
 # Only one process may own the userData profile; a second exits 3 by design.
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-  echo "orca-serve: already running (pid $(cat "$PIDFILE"))"
+if [ -n "$(runtime_pids)" ]; then
+  echo "orca-serve: already running (pid $(runtime_pids | tr '\n' ' '))"
   exit 0
 fi
-if pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" >/dev/null 2>&1; then
-  echo "orca-serve: a runtime is already running"
-  exit 0
-fi
+# Nothing is running, so a recorded pid is stale (or a zombie). Drop it, or the
+# next stop waits out its whole grace period on a process that cannot exit.
+rm -f "$PIDFILE"
 
 # --- pairing address -------------------------------------------------------
 # What a CLIENT dials. It does not change the bind address -- Orca always binds
@@ -44,9 +127,7 @@ esac
 # --- stale singleton -------------------------------------------------------
 # After an unclean stop, Chromium's lock names a pid that no longer exists and
 # Orca exits 3 forever. No live owner reached this line, so clearing is safe.
-for d in "${HOME}/.config/orca" "${HOME}/.config/Orca"; do
-  rm -f "${d}/SingletonLock" "${d}/SingletonSocket" 2>/dev/null || true
-done
+clear_singleton
 
 # --- go --------------------------------------------------------------------
 # Startup commands run with no TTY and must not hold the dispatcher, so

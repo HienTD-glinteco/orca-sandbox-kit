@@ -51,7 +51,9 @@ rm -rf /var/lib/apt/lists/*
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fL --retry 3 \
+# -sS when stderr is not a terminal: the progress meter turns an upgrade log
+# into 200 lines of carriage returns.
+curl -fL --retry 3 $( [ -t 2 ] || echo -sS ) \
   "https://github.com/stablyai/orca/releases/download/${ORCA_VERSION}/orca-linux.AppImage" \
   -o "$tmp/orca.AppImage"
 

@@ -9,6 +9,28 @@ E2EE key material. Whichever path you pick, the endpoint is reachable by whoever
 finds it — what stops them is not having paired. Treat the URL like a password:
 never in chat, a ticket, a commit, or a proxy access log.
 
+## What the clients are
+
+There is no separate "server UI" to install: the desktop app *is* the client,
+and the headless runtime in the sandbox is what it connects to.
+
+- **Orca desktop.** Pair it with the URL from `orca-pair`, or register the
+  runtime permanently:
+  `orca environment add --name sandbox --pairing-code 'orca://pair?code=...'`,
+  then `orca environment list` / `environment show` / `environment rm`. The CLI
+  calls these "remote Orca runtimes", which is exactly what a sandbox is.
+- **Browser.** The readiness block also carries `pairing.webClientUrl`, and
+  `orca-pair` prints it under the pairing URL — the same runtime, no install.
+- **Phone.** Same pairing URL, over one of the paths below.
+- **The sandbox's own CLI.** Every `orca` subcommand works from inside, so you
+  can drive the fleet from a terminal Orca itself opened. `orca worktree ps`,
+  `orca terminal send`, the whole `orchestration` group.
+
+`orca serve --mobile-pairing` advertises a mobile-scoped link instead of the
+default runtime one. On v1.4.187 the readiness JSON still reported
+`pairing.scope: "runtime"` when the flag was passed, so this kit does not use it
+and you should check the output on your own build before relying on it.
+
 ## The finding that decides this: put the tunnel on the host
 
 A tunnel client run **inside** the sandbox does not work, and the reason is

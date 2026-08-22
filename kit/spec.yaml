@@ -86,6 +86,17 @@ environment:
     #   sbx run claude --name orca ~/work/project ~/orca-state
     # Empty disables save/restore entirely.
     ORCA_STATE_DIR: ""
+    # The other durability option, and the better one: mount a host directory
+    # and keep the live profile on it, so there is nothing to snapshot and
+    # nothing to restore. Same rule -- it has to be a HOST-mounted path:
+    #   sbx run claude --name orca ~/work/project ~/orca-profile
+    #   ORCA_PROFILE_DIR: /home/you/orca-profile
+    # Empty leaves the profile inside the sandbox, where `sbx rm` takes it.
+    ORCA_PROFILE_DIR: ""
+    # Daily release check. "1" reports to ~/.local/state/orca/upgrade.log;
+    # set ORCA_UPGRADE_APPLY=1 as well to install unattended.
+    ORCA_UPGRADE_WATCH: "0"
+    ORCA_UPGRADE_APPLY: ""
 
 # ------------------------------------------------------------------ setup ---
 setup:
@@ -109,29 +120,58 @@ setup:
         /home/agent/.local/bin/orca-projects
         /home/agent/.local/bin/orca-tunnel
         /home/agent/.local/bin/orca-state
+        /home/agent/.local/bin/orca-profile
+        /home/agent/.local/bin/orca-upgrade
 
   startup:
-    # Runs on every sandbox start and every container restart. orca-serve exits
-    # 0 without acting when a runtime already owns the profile.
+    # Runs on every sandbox start AND on every container restart, so every one
+    # of these is idempotent. Order matters: the profile has to be in its final
+    # place before the runtime opens it.
+
+    # Binds ~/.config/orca to ORCA_PROFILE_DIR when one is mounted. Prints
+    # "skipping" and exits 0 when it is unset, which is the default.
+    - description: Bind the Orca profile to a host-mounted directory, if configured
+      command: ["/home/agent/.local/bin/orca-profile", "auto"]
+      user: "1000"
+      background: false
+
+    # The other way to survive a recreate: restore from a snapshot in
+    # ORCA_STATE_DIR when this sandbox has no profile yet. A no-op when one
+    # exists -- including the one the bind above just put there -- so the two
+    # mechanisms do not fight.
     - description: Restore the Orca profile from a snapshot, if there is one
       command: ["/home/agent/.local/bin/orca-state", "auto-restore"]
       user: "1000"
       background: false
 
-    # Registers every path in ORCA_PROJECTS (and anything added later with
-    # `orca-projects add`). Waits for readiness itself, and `orca repo add` on an
-    # already-registered path returns ok, so this is safe on every restart.
+    # Exits 0 without acting when a runtime already owns the profile: a second
+    # process on the same profile would exit 3 by design.
     - description: Start the Orca headless runtime
       command: ["/home/agent/.local/bin/orca-serve"]
       user: "1000"
       background: true
 
-    # Restores the profile from ORCA_STATE_DIR when this sandbox has none yet --
-    # the recreate path. A no-op when a profile already exists, so restarts
-    # never clobber live state. Runs before the runtime so the restored profile
-    # is what starts.
+    # Registers every path in ORCA_PROJECTS (and anything added later with
+    # `orca-projects add`). Waits for readiness itself, and `orca repo add` on an
+    # already-registered path returns ok, so this is safe on every restart.
     - description: Register the configured projects with the runtime
       command: ["/home/agent/.local/bin/orca-projects", "sync"]
+      user: "1000"
+      background: true
+
+    # Opt-in daily release check. Off by default: Orca has no headless
+    # self-update, and replacing the binary stops every agent terminal in the
+    # sandbox, so this is a decision to make deliberately. With
+    # ORCA_UPGRADE_WATCH=1 it only reports; add ORCA_UPGRADE_APPLY=1 to install
+    # too -- and even then it refuses while any worktree has a live terminal.
+    - description: Watch for new Orca releases (off unless ORCA_UPGRADE_WATCH=1)
+      command:
+        - /bin/bash
+        - -lc
+        - >-
+          if [ "${ORCA_UPGRADE_WATCH:-0}" = "1" ]; then
+          exec orca-upgrade watch ${ORCA_UPGRADE_APPLY:+--apply};
+          else echo "orca-upgrade: watcher disabled (ORCA_UPGRADE_WATCH=0)"; fi
       user: "1000"
       background: true
 
@@ -160,6 +200,13 @@ agentInstructions:
     - Worktrees live under `~/orca/workspaces/<project>/<name>`, not inside the
       repo.
     - Runtime log: `~/.local/state/orca/serve.log`.
+    - `orca-serve stop|restart|status` controls the runtime. Stopping is slow on
+      purpose (up to 120s): Orca flushes its project registry, worktree metadata
+      and terminal history on shutdown. Never SIGKILL it.
+    - `orca-profile status` says whether this sandbox's state is on a host mount
+      (disposable) or inside the sandbox (lost on `sbx rm`).
+    - `orca-upgrade check|apply` updates the runtime. `apply` stops every agent
+      terminal in the sandbox, so ask before running it.
 
     Every worktree shares this sandbox's network namespace, so two dev servers
     on the same port collide. The repo's `.orca/setup.sh` hook assigns each

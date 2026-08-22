@@ -253,7 +253,18 @@ Three capabilities were added after the first pass. What each rests on:
 | Create once, re-attach by name | documented and unambiguous: `--kit`, `--template`, workspaces and `--publish` are create-time; `sbx run --name <n>` re-attaches from anywhere |
 | Mobile over the internet | **cloudflared inside the sandbox does not work, structurally.** Registration succeeds through the proxy and yields a URL, but the tunnel transport is raw TLS to a Cloudflare edge IP against a CA compiled into cloudflared: measured `TLS handshake with edge error: EOF` on 7844 and 443, with SRV discovery bypassed via `--edge`. Allowing `*.argotunnel.com` cannot fix a pinned CA. Separately the resolver answers A but not SRV records, which breaks edge discovery on its own. The tunnel therefore runs on the **host** (`scripts/host-tunnel.sh`) |
 | Profile survives a sandbox recreate | verified (gate 4): upstream states plainly that `sbx rm` deletes everything inside, so the snapshot goes on a host-mounted dir. After destroy+restore the runtime's **E2EE public key** is byte-identical, the paired-device registry and project list come back, and `auto-restore` is a no-op when a profile exists. `runtimeId` is *not* the invariant — it is minted per process and changes on every start |
+| Profile on a host mount | verified (gate 5): A binds `~/.config/orca` to a mounted directory, pairs, registers a project, is **destroyed**; a fresh B mounting the same directory comes up with a byte-identical E2EE public key and the same project list, with no snapshot and no restore. The gate also pinned down the precondition: Orca writes its registry to `profiles/local-default/orca-data.json` and flushes on shutdown, so an unstopped `sbx rm` loses the last writes — the first run of this gate failed for exactly that reason |
+| Headless upgrade | verified: `orca-upgrade apply` took a live sandbox from v1.4.185 to v1.4.187 — tag and asset digest resolved from the GitHub release API, sha256 verified, the previous build kept for rollback, the runtime stopped and restarted. It refuses while a worktree has a live terminal, and refuses a downgrade without `--force` |
+| Clean shutdown time | measured: **62 s** on a runtime that had been up and working, 2–3 s on a freshly started one — it flushes orchestration.db, worktree metadata and terminal history on the way out. `orca-serve stop` waits up to `ORCA_STOP_GRACE` (120 s) before escalating |
+| `orca serve --mobile-pairing` | **tested, inconclusive.** The flag is accepted and the runtime reaches readiness, but the readiness block still reports `pairing.scope: "runtime"` and `pairing.mode: null` on v1.4.187, so a mobile-scoped link could not be confirmed from the JSON contract. Do not rely on it without checking on your build |
 | Orca Relay | **not verified.** The binary carries `https://relay.onorca.dev` (director) and `https://login.onorca.dev/v1/desktop/auth/relay-token`, overridable via `ORCA_RELAY_URL` / `ORCA_CLOUD_API_URL`. A relay token needs an Orca Cloud sign-in and the headless CLI exposes no sign-in command, so this stays plausible-but-unproven. The domains are allowed so the path is not blocked |
+
+Gate 5 caught two more bugs in this kit. `orca-serve` treated a **zombie** pid as
+a running runtime — `kill -0` succeeds on a defunct process — so after an
+unclean exit the kit's own startup command would have reported "already running"
+and never started Orca again. And its stop path allowed 20 s before escalating
+to SIGKILL, which is a third of what a busy runtime actually needs; the script
+was killing the process it had just asked to flush its state.
 
 That finding also caught a bug in this kit's own `orca-tunnel`: it set the
 pairing address the moment a URL appeared, before the tunnel had registered a
@@ -273,12 +284,87 @@ strips `--dangerously-skip-permissions` for agents that never supported it —
 `src/shared/tui-agent-launch-defaults.ts`. Those agents launch in their normal
 permission mode, not full-auto, whatever the Claude-shaped default suggests.
 
-## 7. Reproducing this
+## 7. What the topology actually costs
+
+The kit replaces *N sandboxes, one session each* with *one sandbox, N Orca
+worktrees*. `scripts/bench-topology.sh` measures both on the same image with the
+same agent binary, plus a control — the same agents in one container with **no
+Orca** — which separates "consolidating N cgroups into one" from "what Orca
+itself costs". Memory is cgroup `memory.current` less inactive file cache, i.e.
+what the host actually spends; summed RSS would double-count shared pages by
+several hundred MiB.
+
+```
+make bench N=8
+```
+
+| `opencode` live in every session | N=4 | | N=8 | |
+| --- | --- | --- | --- | --- |
+| | **memory** | **disk** | **memory** | **disk** |
+| A — N sandboxes | 2267 MiB | 1092 MiB | 5050 MiB | 2180 MiB |
+| B — one sandbox + Orca | 2524 MiB | 400 MiB | 4640 MiB | 477 MiB |
+| C — one sandbox, no Orca | 2156 MiB | — | 4732 MiB | 408 MiB |
+| Orca runtime, idle | 207 MiB | | 204 MiB | |
+| idle container, no agent | 2 MiB each | | 2 MiB each | |
+
+**Memory is close to a wash, and which side wins depends on N.** At N=4 the
+Orca sandbox costs **257 MiB more** than four separate ones; at N=8 it costs
+**410 MiB less**. Consolidation saves duplicated file-backed pages — the agent
+binary and its Electron/Node text are charged once instead of N times — and that
+saving grows with N while Orca's ~205 MiB runtime does not. Interpolating the
+two points puts the crossover at roughly **five or six concurrent sessions**.
+Run-to-run noise is a few percent (the harness samples until two readings are
+within 2 %, which is ±50 MiB at N=4 and ±95 MiB at N=8), so at N=8 the B-vs-C
+gap is inside the noise: Orca's cost, once you have consolidated, is close to
+just the flat runtime.
+
+Do not pick a topology on this. The honest summary is *the memory is about the
+same*, and what actually decides it is below.
+
+- **The agents dominate, and no topology shrinks them.** 555–630 MiB per live
+  agent TUI is ~90 % of the bill on both sides. Size the host for the agents you
+  intend to run *concurrently*; the runtime is a rounding error next to four
+  agents.
+- **Disk is the one large, reproducible difference: 4.6×.** And it is not the
+  image — image layers are already shared between containers. It is `$HOME`:
+  launching `opencode` once writes **272 MiB** into `~/.local/share`, and that is
+  per container. Eight sandboxes pay it eight times (2180 MiB measured, 8 × 272
+  almost exactly); one sandbox pays it once. Checkouts and `node_modules` cost
+  the same either way — an Orca worktree is a full checkout, exactly like a
+  per-sandbox clone.
+- **An idle sandbox is nearly free — 2 MiB.** Keeping sandboxes around for
+  isolation costs almost nothing; the cost arrives with the agent, not the
+  sandbox. "Too many sandboxes" is not a memory problem.
+- **The startup numbers are a floor, not a forecast.** 8 × `docker run` is 1.9 s
+  and 8 × `orca worktree create` is 9.2 s, but `docker run` is not `sbx run`:
+  creating a real sandbox also runs the kit's install commands and sets up the
+  network policy, and without the template it downloads and extracts ~200 MiB of
+  Orca — per sandbox. `orca worktree create` needs none of that.
+- **The costs that do not appear in any of these numbers are the per-sandbox
+  ones you pay by hand**: authenticating every agent, pairing, network policy,
+  registering projects, publishing ports. Per sandbox in one topology, once in
+  the other. It runs the other way too: what N sandboxes buy, and one sandbox
+  cannot, is isolation *between* sessions — see the trade-off table in the
+  README.
+
+An earlier version of this benchmark measured each phase at a fixed delay after
+the agents appeared. That was wrong: the agents keep loading for a minute or
+more and not at the same rate, so it compared three different points on three
+different curves — at N=2 it reported the no-Orca control as *more* expensive
+than N containers, which cannot be true. The convergence sampling above replaced
+it, and it moved the headline conclusion from "16 % cheaper" to "about the same".
+Method caveats that remain: the benchmark repo is trivial, so per-worktree disk
+is understated on both sides equally, and the N-sandbox agents self-updated
+(`opencode` 1.18.19 → 1.18.21) while the Orca-launched ones used the baked
+binary.
+
+## 8. Reproducing this
 
 ```bash
 make template   # builds on docker/sandbox-templates:claude-code, verifies the sha256,
                 # and fails the build if any soname is missing
-make verify     # gates 1-3, throwaway containers, ~6 min, no sbx needed
+make verify     # gates 1-4, throwaway containers, ~6 min, no sbx needed
+make bench N=8  # the topology comparison in section 7, ~8 min
 ```
 
 Measurements above came from those gates on a 16-core / 14 GB host,

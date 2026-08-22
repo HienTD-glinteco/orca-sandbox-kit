@@ -16,12 +16,9 @@ if [ "${1:-}" = "--set" ]; then
   mkdir -p "$CFG"
   printf '%s\n' "$2" > "${CFG}/pairing-address"
   echo "pairing address set to $2"
-  if [ -f "${STATE}/serve.pid" ]; then
-    kill "$(cat "${STATE}/serve.pid")" 2>/dev/null || true
-    rm -f "${STATE}/serve.pid"
-    sleep 2
-  fi
-  exec orca-serve
+  # orca-serve owns the stop path: it waits for Orca to flush its state instead
+  # of killing it, and it knows a zombie pid is not a running runtime.
+  exec orca-serve restart
 fi
 
 # Upstream is explicit that a health check must require this contract rather

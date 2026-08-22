@@ -38,7 +38,7 @@ already in it.
 ```bash
 make template          # docker build on top of docker/sandbox-templates:claude-code
 make template-load     # docker image save | sbx template load   (no registry needed)
-sbx run claude --template orca-sandbox-template:v1.4.185 --kit ./kit/
+#sbx run claude --template orca-sandbox-template:v1.4.185 --kit ./kit/
 ```
 
 Then, from the host:
@@ -74,9 +74,12 @@ sbx run --name orca      # re-attaches from any directory; make attach
 | `template/Dockerfile` | bakes that installer into the sandbox base image |
 | `kit/files/home/.local/bin/orca-projects` | register/clone several repos in one runtime |
 | `kit/files/home/.local/bin/orca-tunnel` | outbound-only Cloudflare tunnel for phone access |
+| `kit/files/home/.local/bin/orca-profile` | keep the live profile on a host mount, so the sandbox is disposable |
 | `kit/files/home/.local/bin/orca-state` | snapshot/restore the profile across `sbx rm` |
+| `kit/files/home/.local/bin/orca-upgrade` | check/install a new Orca release, with rollback and a daily watcher |
 | `orca/` | `orca.yaml` + lifecycle hooks that give each worktree its own dev-server port |
-| `scripts/gate-*.sh` | the two tests that decide whether this works, in ~3 minutes, with plain docker |
+| `scripts/gate-*.sh` | the four tests that decide whether this works, with plain docker |
+| `scripts/bench-topology.sh` | N sandboxes vs one sandbox with N worktrees, measured |
 | `scripts/doctor.sh` | sandbox-side health check |
 | `SETUP.md` | pairing reachability, network policy, secrets, clone vs direct mode |
 
@@ -105,8 +108,13 @@ sandbox, no config:
 - **Gate 4** — sandbox A pairs and registers a project, snapshots to a shared
   volume and is destroyed; a fresh sandbox B restores and comes back with the
   **same E2EE keypair** (so paired clients reconnect) and the same project list.
+- **Gate 5** — the same, without a snapshot: A keeps its profile on a mounted
+  host directory, is destroyed, and a fresh B mounting the same directory comes
+  up as the same runtime identity with the same projects. It also pins down the
+  rule that makes this work — Orca flushes its registry on shutdown, so the
+  runtime must be stopped before the sandbox is removed.
 
-All four pass on `docker/sandbox-templates:claude-code`.
+All five pass on `docker/sandbox-templates:claude-code`.
 
 ## Driving Orca from inside Orca
 
@@ -156,6 +164,24 @@ nothing. If it exists because sessions must not touch each other, this is a
 deliberate step down, and the honest alternative is N sandboxes with Orca SSH
 targets rather than pretending this is equivalent.
 
+What it costs in resources is, measured, almost nothing either way —
+`make bench N=8`, live `opencode` sessions, same image on both sides:
+
+|  | 4 sessions | 8 sessions |
+| --- | --- | --- |
+| memory, N sandboxes | 2267 MiB | 5050 MiB |
+| memory, one sandbox + Orca | 2524 MiB | 4640 MiB |
+| container writable layer | 1092 → **400 MiB** | 2180 → **477 MiB** |
+
+Memory crosses over around five or six concurrent sessions: below that Orca
+costs a couple of hundred MiB more, above it saves about as much, and both sides
+are within a few percent of each other. Disk is the one large difference (4.6×),
+and it is not the image — it is the ~272 MiB of per-`$HOME` state each agent
+writes, once per container. Full method, the control run, and the measurement
+mistake this replaced: [AUDIT.md §7](AUDIT.md).
+
+So decide on isolation and on the per-sandbox work you do by hand, not on RAM.
+
 ## Facts worth knowing before you tune anything
 
 - **Memory**: the runtime plus its managed Xvfb is **~200–500 MB**, not the
@@ -163,6 +189,12 @@ targets rather than pretending this is equivalent.
   concurrently.
 - **Worktrees are not in your repo.** They live under
   `~/orca/workspaces/<project>/<name>`.
+- **Stop before you remove.** Orca flushes its project registry
+  (`profiles/local-default/orca-data.json`), worktree metadata and terminal
+  history on shutdown. `sbx rm` is a kill. Run `make down` first — a mounted
+  profile does not save you from this.
+- **A clean stop is slow**: 62 s measured on a runtime that had been working,
+  2–3 s on a fresh one. `orca-serve stop` waits up to 120 s before escalating.
 - **State** is `~/.config/orca` — profile, worktree metadata, terminal history,
   paired-device keys. It is independent of the binary, so upgrading Orca does
   not force clients to re-pair. It lives for the sandbox's lifetime, and `sbx rm`
@@ -187,6 +219,28 @@ targets rather than pretending this is equivalent.
 
 Orca never updates itself headlessly; the built-in updater only runs in the
 desktop GUI. Upgrading is deliberate:
+
+In a live sandbox:
+
+```bash
+make upgrade-check                  # orca-upgrade check   -- exit 10 if newer
+make upgrade                        # download, verify, swap, restart
+make upgrade TO=v1.4.185            # or pin a tag
+make upgrade-watch APPLY=1          # check daily in the background
+sbx exec orca -- orca-upgrade rollback
+```
+
+`orca-upgrade apply` resolves the tag and the asset digest from the GitHub
+release API, hands both to the same `install-orca.sh` the template uses, and
+prints the `ORCA_VERSION`/`ORCA_SHA256` pair to bake into the template so new
+sandboxes start there too. It refuses while any worktree has a live terminal,
+and refuses a downgrade outright, because a newer build has already rewritten
+`orca-data.json` in the current schema.
+
+That digest is an integrity check, not a signature — the bytes and the digest
+come from the same place. Pass `--sha256` to pin a value you got independently.
+
+For the template itself:
 
 ```bash
 # bump ORCA_VERSION and ORCA_SHA256 in kit/files/home/.local/libexec/install-orca.sh
