@@ -358,6 +358,33 @@ is understated on both sides equally, and the N-sandbox agents self-updated
 (`opencode` 1.18.19 → 1.18.21) while the Orca-launched ones used the baked
 binary.
 
+### 6.1 A bug the first five gates could not see
+
+`orca-state auto-restore` is the kit's second startup command, `background:
+false`, and `ORCA_STATE_DIR` is empty by default. On that default it called
+`resolve_dir`, which **dies**:
+
+```
+orca-state: no snapshot directory. Pass one, or set ORCA_STATE_DIR.
+```
+
+`sbx` stops the chain there, so `orca-serve` never ran. The symptom is a sandbox
+with no runtime and, because `orca-serve` truncates the log only just before it
+launches, *no log at all* — `orca-pair` reports
+`(no log at /home/agent/.local/state/orca/serve.log)`, which points nowhere near
+the cause.
+
+Gates 1–5 all install the helper scripts themselves and call `orca-serve`
+directly, so none of them exercised the chain sbx actually runs. Gate 6 does:
+it reads `spec.yaml` rather than restating it, runs the install and startup
+commands in declared order with only the spec's env defaults, asserts every
+blocking command exits 0, asserts a runtime came up, and reruns the chain to
+stand in for a container restart. Verified to fail on the old `orca-state` and
+pass on the fixed one.
+
+The rule this leaves behind: **a startup command must exit 0 on the kit's own
+default configuration.** "Not configured" is a success case, not an error.
+
 ## 8. Version this was checked on
 
 The kit pins **v1.4.187** (released 2026-08-21). The audit in sections 1–5 was

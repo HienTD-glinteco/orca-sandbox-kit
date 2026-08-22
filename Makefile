@@ -16,7 +16,7 @@ AGENT        ?= claude
 N            ?= 4
 # Must match the range .orca/setup.sh assigns from (PREVIEW_PORT_BASE/_END).
 PREVIEW_PORT_BASE ?= 3100
-PREVIEW_PORT_END  ?= 3119
+PREVIEW_PORT_END  ?= 3109
 
 .DEFAULT_GOAL := help
 
@@ -210,13 +210,14 @@ doctor:
 
 # --------------------------------------------------------------- verify ---
 
-## verify: run all five gates in throwaway containers (no sbx needed)
+## verify: run all six gates in throwaway containers (no sbx needed)
 verify:
 	@./scripts/gate-01-serve.sh
 	@./scripts/gate-02-worktree-pty.sh
 	@./scripts/gate-03-multi.sh
 	@./scripts/gate-04-state.sh
 	@./scripts/gate-05-mounted-profile.sh
+	@./scripts/gate-06-startup-chain.sh
 
 ## bench: measure N sandboxes vs one sandbox with N worktrees -- make bench N=4
 bench:

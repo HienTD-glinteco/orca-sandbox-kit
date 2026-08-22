@@ -79,7 +79,7 @@ sbx run --name orca      # re-attaches from any directory; make attach
 | `kit/files/home/.local/bin/orca-state` | snapshot/restore the profile across `sbx rm` |
 | `kit/files/home/.local/bin/orca-upgrade` | check/install a new Orca release, with rollback and a daily watcher |
 | `orca/` | `orca.yaml` + lifecycle hooks that give each worktree its own dev-server port |
-| `scripts/gate-*.sh` | the four tests that decide whether this works, with plain docker |
+| `scripts/gate-*.sh` | the six tests that decide whether this works, with plain docker |
 | `scripts/bench-topology.sh` | N sandboxes vs one sandbox with N worktrees, measured |
 | `scripts/doctor.sh` | sandbox-side health check |
 | `SETUP.md` | pairing reachability, network policy, secrets, clone vs direct mode |
@@ -115,7 +115,12 @@ sandbox, no config:
   rule that makes this work — Orca flushes its registry on shutdown, so the
   runtime must be stopped before the sandbox is removed.
 
-All five pass on `docker/sandbox-templates:claude-code`.
+- **Gate 6** — the kit's own `install` and `startup` commands, read out of
+  `spec.yaml` and run in order with only the spec's env defaults, then rerun to
+  simulate a container restart. Gates 1–5 all call `orca-serve` directly, so
+  none of them could see a startup command that fails before it.
+
+All six pass on `docker/sandbox-templates:claude-code`.
 
 ## Driving Orca from inside Orca
 

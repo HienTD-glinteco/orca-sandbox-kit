@@ -101,7 +101,18 @@ case "$cmd" in
     ;;
 
   restore|auto-restore)
-    dir="$(resolve_dir "${1:-}")"
+    # auto-restore is a kit STARTUP command and ORCA_STATE_DIR is empty by
+    # default, so "nothing configured" has to be success. resolve_dir dies
+    # instead -- and a startup command that exits non-zero on the default
+    # configuration takes the rest of the chain down with it, including
+    # orca-serve. That is how you get a sandbox with no runtime and no log.
+    if [ "$cmd" = "auto-restore" ]; then
+      dir="${1:-$STATE_DIR_DEFAULT}"
+      [ -n "$dir" ] || { echo "orca-state: no ORCA_STATE_DIR set, nothing to restore"; exit 0; }
+      [ -d "$dir" ] || { echo "orca-state: ${dir} is not mounted here, nothing to restore"; exit 0; }
+    else
+      dir="$(resolve_dir "${1:-}")"
+    fi
     snap="$(ls -1 "${dir}"/orca-state-*.tgz 2>/dev/null | sort | tail -1 || true)"
 
     if [ "$cmd" = "auto-restore" ]; then
