@@ -435,6 +435,25 @@ This is the second bug in `orca-tunnel`/`host-tunnel.sh` found by actually
 running the tunnel flow rather than reasoning about it. The first was setting
 the address before the tunnel had registered.
 
+### 6.4 sbx stops a sandbox that nothing is attached to
+
+`sbx` 0.39.0 stops a sandbox once no **agent** session is attached, and a
+headless Orca runtime does not count. The pairing address then stops answering
+and the client reports `ERR_CONNECTION_REFUSED` against a URL that is still
+perfectly well-formed. There is no idle setting anywhere in the CLI: `sbx
+daemon` has none, `sbx diagnose` reports none, `sbx settings` does not exist.
+
+Two workarounds were shipped and both were wrong:
+
+- `sbx run --detached` (`make up`, first version) — the sandbox still stopped.
+- a background `sbx exec … sleep infinity` (`make hold`) — the sandbox still
+  stopped. I inferred this one would work from a `sleep` process that survived
+  a wait, which says nothing about whether the sandbox did; it was an inference
+  presented as a measurement, and it should not have shipped.
+
+`make up` now runs an actual agent session inside a detached `tmux`, which is
+the only mechanism observed to hold a sandbox open. `make hold` is gone.
+
 ## 8. Version this was checked on
 
 The kit pins **v1.4.187** (released 2026-08-21). The audit in sections 1–5 was

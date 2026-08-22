@@ -20,7 +20,9 @@ if [ "${1:-}" = "--mobile" ] || [ "${1:-}" = "--runtime" ]; then
   mkdir -p "$CFG"
   printf '%s\n' "${1#--}" > "${CFG}/pairing-mode"
   echo "pairing mode set to ${1#--}"
-  orca-serve restart >/dev/null
+  # Do NOT swallow this. A clean Orca shutdown takes up to 120s and prints
+  # progress while it waits; hiding it makes the command look hung.
+  orca-serve restart
   exec orca-pair
 fi
 

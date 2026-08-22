@@ -75,43 +75,32 @@ kit-push:
 policy:
 	sbx policy allow network github.com,objects.githubusercontent.com,registry.npmjs.org,api.anthropic.com
 
-## up: start the sandbox WITHOUT opening the agent TUI
-# `sbx run` attaches an interactive agent session; -d starts it and returns.
-# The runtime is a kit startup command, so it comes up on its own.
+## up: start the sandbox and keep it up, detached in tmux
+# sbx 0.39.0 stops a sandbox when nothing is using it, and exposes no idle
+# setting. Neither `sbx run --detached` nor a background `sbx exec` prevents it;
+# both were tried and the sandbox still stopped. The only thing observed to hold
+# it is an attached AGENT session -- so run one, in a detached tmux session, and
+# the terminal is yours again.
 up:
-	sbx run --name $(SANDBOX) --detached
-	@echo "started; 'make hold' to keep it up, then 'make pair'"
-
-## hold: try to keep the sandbox alive -- UNRELIABLE, see GUIDE section 3
-# sbx 0.39.0 stops a sandbox when it decides nothing is using it, and exposes no
-# idle setting (`sbx daemon` has none, `sbx diagnose` reports none, there is no
-# `sbx settings`). A headless Orca runtime does not stop it happening.
-#
-# An `sbx exec` session is NOT enough -- this was tried and the sandbox still
-# stopped. `setsid` is the second attempt, in case the holder was dying with
-# make's process group rather than being reaped with the sandbox. If this does
-# not hold either, the reaper is watching for an agent session (`make attach`)
-# and there is no headless answer in this version of sbx.
-hold:
-	@if pgrep -f "sbx exec $(SANDBOX) -- sleep infinity" >/dev/null 2>&1; then \
-	  echo "already holding $(SANDBOX)"; \
+	@command -v tmux >/dev/null 2>&1 || { \
+	  echo "tmux not found. Either install it, or keep 'make attach' open in a terminal:" >&2; \
+	  echo "  sbx stops the sandbox once no agent session is attached." >&2; exit 1; }
+	@if tmux has-session -t $(SANDBOX) 2>/dev/null; then \
+	  echo "$(SANDBOX) session already up (tmux attach -t $(SANDBOX) to see it)"; \
 	else \
-	  setsid nohup sbx exec $(SANDBOX) -- sleep infinity >/dev/null 2>&1 < /dev/null & \
-	  sleep 1; \
-	  echo "holding $(SANDBOX) -- verify with 'sbx ls' after 10 minutes"; \
+	  tmux new-session -d -s $(SANDBOX) 'sbx run --name $(SANDBOX)'; \
+	  echo "$(SANDBOX) up in tmux; 'tmux attach -t $(SANDBOX)' to see the agent"; \
+	  echo "next: make pair"; \
 	fi
-
-## unhold: release the holder
-unhold:
-	@pkill -f "sbx exec $(SANDBOX) -- sleep infinity" && echo "released $(SANDBOX)" || echo "not holding $(SANDBOX)"
 
 ## attach: re-attach to the existing sandbox -- opens the agent TUI
 attach:
 	sbx run --name $(SANDBOX)
 
-## stop: stop the runtime cleanly, then stop the sandbox
+## stop: stop the runtime cleanly, then the agent session, then the sandbox
 stop:
 	-sbx exec $(SANDBOX) -- orca-serve stop
+	-@tmux kill-session -t $(SANDBOX) 2>/dev/null && echo "tmux session closed" || true
 	sbx stop $(SANDBOX)
 
 ## run: create the sandbox ONCE -- make run PROJECTS="~/a ~/b ~/ref:ro"
@@ -279,4 +268,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off up stop hold unhold pair-mobile pair-desktop
+        preview-ports-off up stop pair-mobile pair-desktop

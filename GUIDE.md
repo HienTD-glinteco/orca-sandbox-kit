@@ -50,47 +50,31 @@ make verify            # seven gates, ~18 min
 
 ## 3. Everyday use
 
-**The sandbox must be running.** A stopped sandbox publishes no ports, so a
-client dialling the pairing address gets `ERR_CONNECTION_REFUSED` — the URL is
-still well-formed, it just points at nothing. `sbx ls` shows the status.
+**The sandbox must be running, and `sbx` will stop it when nothing is using it.**
+A stopped sandbox publishes no ports, so a client dialling the pairing address
+gets `ERR_CONNECTION_REFUSED` — the URL is still well-formed, it just points at
+nothing.
 
-```bash
-make up                                       # start it, no agent TUI
-make hold                                     # keep it from being stopped
-make stop                                     # stop the runtime, then the sandbox
-```
-
-**`sbx` stops a sandbox once no session is attached.** A headless Orca runtime
-does not count as one, so the sandbox goes down under it after a few minutes and
-the pairing address stops answering. This is `sbx` behaviour, not the kit's, and
-version 0.39.0 exposes no way to turn it off — `sbx daemon` has no idle setting,
-`sbx diagnose` reports none, and there is no `sbx settings` subcommand.
-
-**No reliable headless workaround is known yet.** What has been tried:
+`sbx` 0.39.0 exposes no idle setting (`sbx daemon` has none, `sbx diagnose`
+reports none, there is no `sbx settings`). What was tried:
 
 | Attempt | Result |
 | --- | --- |
-| `sbx run --detached` (`make up`) | sandbox still stopped |
-| a background `sbx exec … sleep infinity` (`make hold`) | sandbox still stopped |
-| `setsid` around the same holder | current `make hold`; unverified |
+| `sbx run --detached` | sandbox still stopped |
+| a background `sbx exec … sleep infinity` | sandbox still stopped |
+| an attached **agent** session (`sbx run`) | stays up |
 
-An `sbx exec` session is evidently not what the reaper counts. The one thing
-observed to keep a sandbox up is an attached **agent** session — `make attach`,
-which is `sbx run` with the Claude Code TUI — so if you need the runtime
-reachable for a long stretch, leave that open in a terminal until a version of
-`sbx` exposes an idle setting.
+So `make up` runs a real agent session and parks it in a detached `tmux`, which
+keeps the sandbox alive without tying up a terminal:
 
-An earlier version of this file claimed `make hold` worked. It does not; the
-evidence behind that claim was a `sleep` process that survived, which says
-nothing about whether the sandbox did.
+```bash
+make up                       # tmux new-session -d -s orca 'sbx run --name orca'
+tmux attach -t orca           # look at the agent when you want to
+make stop                     # runtime, then the tmux session, then the sandbox
+```
 
-`sbx` has no `start`; `make up` is `sbx run --name orca --detached`, which starts
-the sandbox and returns instead of opening the Claude Code session. `make attach`
-is the same thing *with* the TUI, for when you actually want the agent.
-
-The Orca runtime itself is a kit startup command, so it comes back on its own —
-you do not need `orca-serve` by hand, and you do not need to keep a terminal
-open.
+Without `tmux`, keep `make attach` open in a terminal — there is no headless
+answer in this version of `sbx`.
 
 ```bash
 make attach                                   # reconnect + open the agent TUI
@@ -394,11 +378,9 @@ command without running it, and `make help` lists every target.
 | `template` | `docker build -f template/Dockerfile .` | host |
 | `template-load` | `docker image save … \| sbx template load` | host |
 | `run` | `sbx run claude --name orca --template … --kit ./kit/ --publish 6768:6768 $(PROJECTS)` | host |
-| `up` | `sbx run --name orca --detached` | host |
-| `hold` | `nohup sbx exec orca -- sleep infinity &` | host |
-| `unhold` | `pkill -f "sbx exec orca -- sleep infinity"` | host |
+| `up` | `tmux new-session -d -s orca 'sbx run --name orca'` | host |
 | `attach` | `sbx run --name orca` (opens the agent TUI) | host |
-| `stop` | `sbx exec orca -- orca-serve stop` then `sbx stop orca` | host |
+| `stop` | `orca-serve stop`, `tmux kill-session`, then `sbx stop orca` | host |
 | `ports` | `sbx ports orca --publish [HOST_IP:]6768:6768/tcp` | host |
 | `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
@@ -533,7 +515,7 @@ make logs
 | `Missing X server or $DISPLAY` in the log, only after a restart | a stale `/tmp/.X<n>-lock` outlived its Xvfb. Fixed in `orca-serve`; on an older kit, `sbx exec orca -- rm -f /tmp/.X99-lock` then `orca-serve` |
 | pairing code still says `127.0.0.1` after setting a tunnel address | the runtime is advertising the old address — `orca-pair --status` shows the truth. Fixed; on an older kit the env default was beating the file |
 | `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
-| the sandbox stops on its own after a few minutes | `sbx` reaps it when no session is attached; the headless runtime is not one. `make hold` |
+| the sandbox stops on its own after a few minutes | `sbx` reaps it when no agent session is attached; the headless runtime is not one. `make up` (tmux) or keep `make attach` open |
 | `no orca_server_ready block` **and no log at all** | a blocking startup command failed, so `orca-serve` never ran. `sbx` stops the chain at the first failure. Start it by hand with `sbx exec orca -- orca-serve`, then `make verify` to find which one |
 | runtime exits `3` | another process owns the profile. `orca-serve` guards against this; find the owner with `pgrep -af orca-ide` |
 | `orca-serve` says "already running" but nothing is | a **zombie** pid — fixed, but if you see it on an old kit, `rm ~/.local/state/orca/serve.pid` |
