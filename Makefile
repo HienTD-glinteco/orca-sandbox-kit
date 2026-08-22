@@ -82,21 +82,26 @@ up:
 	sbx run --name $(SANDBOX) --detached
 	@echo "started; 'make hold' to keep it up, then 'make pair'"
 
-## hold: keep the sandbox from being stopped when nothing is attached
-# sbx 0.39.0 stops a sandbox once no session is attached, and exposes no idle
-# setting (`sbx daemon` has none, `sbx diagnose` reports none, there is no
-# `sbx settings`). A headless Orca runtime is not a session, so the sandbox goes
-# down under it. This parks one trivial exec session to prevent that. Verified:
-# an attached `sleep` is not reaped.
+## hold: try to keep the sandbox alive -- UNRELIABLE, see GUIDE section 3
+# sbx 0.39.0 stops a sandbox when it decides nothing is using it, and exposes no
+# idle setting (`sbx daemon` has none, `sbx diagnose` reports none, there is no
+# `sbx settings`). A headless Orca runtime does not stop it happening.
+#
+# An `sbx exec` session is NOT enough -- this was tried and the sandbox still
+# stopped. `setsid` is the second attempt, in case the holder was dying with
+# make's process group rather than being reaped with the sandbox. If this does
+# not hold either, the reaper is watching for an agent session (`make attach`)
+# and there is no headless answer in this version of sbx.
 hold:
 	@if pgrep -f "sbx exec $(SANDBOX) -- sleep infinity" >/dev/null 2>&1; then \
 	  echo "already holding $(SANDBOX)"; \
 	else \
-	  nohup sbx exec $(SANDBOX) -- sleep infinity >/dev/null 2>&1 & \
-	  echo "holding $(SANDBOX) (make unhold to release)"; \
+	  setsid nohup sbx exec $(SANDBOX) -- sleep infinity >/dev/null 2>&1 < /dev/null & \
+	  sleep 1; \
+	  echo "holding $(SANDBOX) -- verify with 'sbx ls' after 10 minutes"; \
 	fi
 
-## unhold: release the holder, letting sbx stop the sandbox when idle
+## unhold: release the holder
 unhold:
 	@pkill -f "sbx exec $(SANDBOX) -- sleep infinity" && echo "released $(SANDBOX)" || echo "not holding $(SANDBOX)"
 

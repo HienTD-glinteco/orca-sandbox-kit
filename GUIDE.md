@@ -66,10 +66,23 @@ the pairing address stops answering. This is `sbx` behaviour, not the kit's, and
 version 0.39.0 exposes no way to turn it off — `sbx daemon` has no idle setting,
 `sbx diagnose` reports none, and there is no `sbx settings` subcommand.
 
-`make hold` works around it by parking one trivial `sbx exec … sleep infinity`
-session in the background; `make unhold` releases it. Verified: an attached
-`sleep` is not reaped. If a later `sbx` gains an idle setting, drop the holder
-and use that instead.
+**No reliable headless workaround is known yet.** What has been tried:
+
+| Attempt | Result |
+| --- | --- |
+| `sbx run --detached` (`make up`) | sandbox still stopped |
+| a background `sbx exec … sleep infinity` (`make hold`) | sandbox still stopped |
+| `setsid` around the same holder | current `make hold`; unverified |
+
+An `sbx exec` session is evidently not what the reaper counts. The one thing
+observed to keep a sandbox up is an attached **agent** session — `make attach`,
+which is `sbx run` with the Claude Code TUI — so if you need the runtime
+reachable for a long stretch, leave that open in a terminal until a version of
+`sbx` exposes an idle setting.
+
+An earlier version of this file claimed `make hold` worked. It does not; the
+evidence behind that claim was a `sleep` process that survived, which says
+nothing about whether the sandbox did.
 
 `sbx` has no `start`; `make up` is `sbx run --name orca --detached`, which starts
 the sandbox and returns instead of opening the Claude Code session. `make attach`

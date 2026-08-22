@@ -118,11 +118,17 @@ them. Three ways out, in the order I would try them:
    end-to-end encrypted and unpaired callers get nothing. Access would have
    added a second gate in front of it, not the only one.
 
-Not verified here: none of this could be exercised end to end, because
-cloudflared cannot run inside the sandbox (see above) and there is no
-Cloudflare account wired into this environment. The origin, protocol, port,
-WebSocket upgrade and advertised-address handling **are** measured; the Access
-behaviour is from Cloudflare's documented model.
+**Confirmed in practice.** A quick tunnel with no Access in front of it pairs
+and connects. The same setup behind a named tunnel with Cloudflare Access fails
+on authentication — which is the prediction above, not a misconfiguration to
+hunt down: Access is a browser identity gate and the Orca client cannot complete
+its redirect. Pick one of the three options above rather than trying to make the
+native client pass an Access policy it has no way to satisfy.
+
+Still not verified here: WARP + a device-scoped Allow policy, which is option 1
+and the only one that both protects the WebSocket and lets the native client
+through. The origin, protocol, port, WebSocket upgrade and advertised-address
+handling are measured; the WARP path is from Cloudflare's documented model.
 
 ## Option B — Tailscale on the host
 
