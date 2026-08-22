@@ -149,8 +149,11 @@ make kit-pack                                 # a ZIP to hand someone
 make kit-push REF=ghcr.io/you/orca-kit:1.0
 ```
 
-By default `sbx` only installs kits from Docker Hub; a teammate loading yours
-from elsewhere needs `sbx settings set kit.allowedSources '["docker.io/","github.com/your-org/"]'`.
+By default `sbx` only installs kits from Docker Hub, so a teammate pulling yours
+from another registry has to allow that source first. The `sbx settings` command
+this used to name does not exist in the CLI shipped here (`sbx --help` lists no
+`settings`); check your own version before relying on a specific incantation.
+Handing over the ZIP, or this repo, sidesteps the question entirely.
 
 For the template, the cheapest option is to share **this repo** and let each
 person run `make template` — the build is pinned by version and sha256, so it is
