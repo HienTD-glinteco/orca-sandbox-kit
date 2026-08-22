@@ -31,7 +31,8 @@ make pair              # pairing URL for your client -- treat it as a password
 Then, day to day:
 
 ```bash
-make attach                          # reconnect from any directory
+make up                              # start the sandbox (no agent TUI)
+make attach                          # ...or start it and open the agent TUI
 make session NAME=fix-login          # a worktree + an agent
 make sessions                        # what every agent is doing
 make down                            # stop cleanly -- always, before sbx rm

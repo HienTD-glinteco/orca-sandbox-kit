@@ -50,8 +50,25 @@ make verify            # six gates, ~15 min
 
 ## 3. Everyday use
 
+**The sandbox must be running.** A stopped sandbox publishes no ports, so a
+client dialling the pairing address gets `ERR_CONNECTION_REFUSED` — the URL is
+still well-formed, it just points at nothing. `sbx ls` shows the status.
+
 ```bash
-make attach                                   # reconnect, from any directory
+make up                                       # start it, no agent TUI
+make stop                                     # stop the runtime, then the sandbox
+```
+
+`sbx` has no `start`; `make up` is `sbx run --name orca --detached`, which starts
+the sandbox and returns instead of opening the Claude Code session. `make attach`
+is the same thing *with* the TUI, for when you actually want the agent.
+
+The Orca runtime itself is a kit startup command, so it comes back on its own —
+you do not need `orca-serve` by hand, and you do not need to keep a terminal
+open.
+
+```bash
+make attach                                   # reconnect + open the agent TUI
 make session NAME=fix-login                   # a worktree + an agent
 make session NAME=perf WORKTREE_AGENT=opencode
 make sessions                                 # what every agent is doing
@@ -341,7 +358,9 @@ command without running it, and `make help` lists every target.
 | `template` | `docker build -f template/Dockerfile .` | host |
 | `template-load` | `docker image save … \| sbx template load` | host |
 | `run` | `sbx run claude --name orca --template … --kit ./kit/ --publish 6768:6768 $(PROJECTS)` | host |
-| `attach` | `sbx run --name orca` | host |
+| `up` | `sbx run --name orca --detached` | host |
+| `attach` | `sbx run --name orca` (opens the agent TUI) | host |
+| `stop` | `sbx exec orca -- orca-serve stop` then `sbx stop orca` | host |
 | `ports` | `sbx ports orca --publish 6768:6768/tcp` | host |
 | `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
@@ -473,6 +492,7 @@ make logs
 
 | Symptom | Cause |
 | --- | --- |
+| `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
 | `no orca_server_ready block` **and no log at all** | a blocking startup command failed, so `orca-serve` never ran. `sbx` stops the chain at the first failure. Start it by hand with `sbx exec orca -- orca-serve`, then `make verify` to find which one |
 | runtime exits `3` | another process owns the profile. `orca-serve` guards against this; find the owner with `pgrep -af orca-ide` |
 | `orca-serve` says "already running" but nothing is | a **zombie** pid — fixed, but if you see it on an old kit, `rm ~/.local/state/orca/serve.pid` |

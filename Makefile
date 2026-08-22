@@ -75,9 +75,21 @@ kit-push:
 policy:
 	sbx policy allow network github.com,objects.githubusercontent.com,registry.npmjs.org,api.anthropic.com
 
-## attach: re-attach to the existing sandbox -- name only, no other flags
+## up: start the sandbox WITHOUT opening the agent TUI
+# `sbx run` attaches an interactive agent session; -d starts it and returns.
+# The runtime is a kit startup command, so it comes up on its own.
+up:
+	sbx run --name $(SANDBOX) --detached
+	@echo "started; 'make pair' once it is ready"
+
+## attach: re-attach to the existing sandbox -- opens the agent TUI
 attach:
 	sbx run --name $(SANDBOX)
+
+## stop: stop the runtime cleanly, then stop the sandbox
+stop:
+	-sbx exec $(SANDBOX) -- orca-serve stop
+	sbx stop $(SANDBOX)
 
 ## run: create the sandbox ONCE -- make run PROJECTS="~/a ~/b ~/ref:ro"
 # The FIRST path is the primary workspace; extras keep their host paths and are
@@ -232,4 +244,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off
+        preview-ports-off up stop
