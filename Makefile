@@ -153,6 +153,14 @@ preview-ports-off:
 pair:
 	sbx exec $(SANDBOX) -- orca-pair
 
+## pair-mobile: switch to mobile pairing and print the QR for the phone app
+pair-mobile:
+	sbx exec -it $(SANDBOX) -- orca-pair --mobile
+
+## pair-desktop: switch back to the desktop/web pairing offer
+pair-desktop:
+	sbx exec $(SANDBOX) -- orca-pair --runtime
+
 ## address: set the address clients dial -- make address ADDR=192.168.1.50:6768
 address:
 	@test -n "$(ADDR)" || { echo "usage: make address ADDR=<host-or-ip>[:port]" >&2; exit 1; }
@@ -268,4 +276,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off up stop hold unhold
+        preview-ports-off up stop hold unhold pair-mobile pair-desktop

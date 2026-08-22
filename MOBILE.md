@@ -21,15 +21,23 @@ and the headless runtime in the sandbox is what it connects to.
   calls these "remote Orca runtimes", which is exactly what a sandbox is.
 - **Browser.** The readiness block also carries `pairing.webClientUrl`, and
   `orca-pair` prints it under the pairing URL — the same runtime, no install.
-- **Phone.** Same pairing URL, over one of the paths below.
+- **Phone.** The mobile app pairs by **scanning a QR**, and the runtime only
+  produces one when it was started with `--mobile-pairing`. The default offer is
+  scoped `runtime`: it carries `pairing.webClientUrl` and **no QR**, which is why
+  the web client reports that scanning is not supported. Switch scope:
+
+  ```bash
+  make pair-mobile      # restarts the runtime, prints the QR to scan
+  make pair-desktop     # switch back
+  ```
+
+  Verified on v1.4.187: with `--mobile-pairing` the readiness block reports
+  `pairing.scope: "mobile"` and gains `pairing.qr`; without it, `scope:
+  "runtime"` and no `qr`. Mobile scope has no web-client URL, so the two are
+  alternatives, not both at once.
 - **The sandbox's own CLI.** Every `orca` subcommand works from inside, so you
   can drive the fleet from a terminal Orca itself opened. `orca worktree ps`,
   `orca terminal send`, the whole `orchestration` group.
-
-`orca serve --mobile-pairing` advertises a mobile-scoped link instead of the
-default runtime one. On v1.4.187 the readiness JSON still reported
-`pairing.scope: "runtime"` when the flag was passed, so this kit does not use it
-and you should check the output on your own build before relying on it.
 
 ## The finding that decides this: put the tunnel on the host
 

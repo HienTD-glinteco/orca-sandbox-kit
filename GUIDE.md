@@ -182,6 +182,11 @@ creating the sandbox.
 material. Never paste it into chat, a ticket, a commit, or anywhere it lands in
 a log.
 
+The phone app pairs from a **QR**, which only exists in mobile scope —
+`make pair-mobile` restarts the runtime with `--mobile-pairing` and prints it.
+The default scope has a web-client URL and no QR, which is why the web UI says
+scanning is unsupported.
+
 For a phone over the internet, see [MOBILE.md](MOBILE.md) — including why the
 tunnel client belongs on the host and not in the sandbox.
 

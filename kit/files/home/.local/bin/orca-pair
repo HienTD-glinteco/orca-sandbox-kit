@@ -3,6 +3,8 @@
 #
 #   orca-pair              wait for readiness, print the pairing URL
 #   orca-pair --set ADDR   set the advertised address, then restart the runtime
+#   orca-pair --mobile     switch to mobile pairing and print the QR to scan
+#   orca-pair --runtime    switch back to the default desktop/web offer
 #   orca-pair --status     print the readiness JSON only
 set -euo pipefail
 
@@ -10,6 +12,17 @@ STATE="${HOME}/.local/state/orca"
 LOG="${STATE}/serve.log"
 CFG="${HOME}/.config/orca-kit"
 TIMEOUT="${TIMEOUT:-120}"
+
+# The mobile app pairs by scanning a QR, which the runtime only produces when it
+# was started with --mobile-pairing. That is a serve-time flag, so switching
+# scope means restarting the runtime.
+if [ "${1:-}" = "--mobile" ] || [ "${1:-}" = "--runtime" ]; then
+  mkdir -p "$CFG"
+  printf '%s\n' "${1#--}" > "${CFG}/pairing-mode"
+  echo "pairing mode set to ${1#--}"
+  orca-serve restart >/dev/null
+  exec orca-pair
+fi
 
 if [ "${1:-}" = "--set" ]; then
   [ -n "${2:-}" ] || { echo "usage: orca-pair --set <address>" >&2; exit 1; }
@@ -61,8 +74,15 @@ WARN
 echo
 echo "  $(echo "$ready" | jq -r .pairing.url)"
 echo
-echo "web client:"
-echo "  $(echo "$ready" | jq -r .pairing.webClientUrl)"
+qr="$(echo "$ready" | jq -r '.pairing.qr // empty')"
+if [ -n "$qr" ]; then
+  echo "scan this with the Orca mobile app:"
+  echo
+  printf '%b\n' "$qr"
+else
+  echo "web client:"
+  echo "  $(echo "$ready" | jq -r '.pairing.webClientUrl // "(none -- mobile scope has no web client)"')"
+fi
 echo
 echo "If the client cannot connect, the advertised address is not routed to the"
 echo "bound port. Publish it on the host:  sbx ports <sandbox> --publish 6768:6768"

@@ -151,6 +151,16 @@ ADDR=""
 [ -z "$ADDR" ] && ADDR="${ORCA_PAIRING_ADDRESS:-}"
 [ -z "$ADDR" ] && ADDR="127.0.0.1:${PORT}"
 
+# Pairing scope. The default offer is scoped "runtime" and carries a web-client
+# URL; the mobile app pairs from a QR instead, and asking for one needs
+# --mobile-pairing at serve time. In mobile scope the readiness block gains
+# `pairing.qr` and drops `pairing.webClientUrl` -- verified on v1.4.187.
+MODE=""
+[ -f "${CFG}/pairing-mode" ] && MODE="$(tr -d '[:space:]' < "${CFG}/pairing-mode")"
+[ -z "$MODE" ] && MODE="${ORCA_PAIRING_MODE:-runtime}"
+MODE_ARGS=()
+[ "$MODE" = "mobile" ] && MODE_ARGS=(--mobile-pairing)
+
 case "$ADDR" in
   '*'|0.0.0.0|0.0.0.0:*|'::'|'[::]'*)
     echo "orca-serve: '${ADDR}' is a wildcard; Orca refuses to advertise it." >&2
@@ -172,8 +182,9 @@ LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}" \
   setsid nohup "${PREFIX}/squashfs-root/AppRun" serve \
     --port "$PORT" \
     --pairing-address "$ADDR" \
+    "${MODE_ARGS[@]}" \
     --json >>"$LOG" 2>&1 &
 echo $! > "$PIDFILE"
 
-echo "orca-serve: started (pid $(cat "$PIDFILE")), advertising ${ADDR}, log ${LOG}"
+echo "orca-serve: started (pid $(cat "$PIDFILE")), advertising ${ADDR} (${MODE} pairing), log ${LOG}"
 echo "orca-serve: run 'orca-pair' once it is ready"
