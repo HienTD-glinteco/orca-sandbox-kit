@@ -412,6 +412,29 @@ restarts the container and asserts the runtime comes back.
 Five of the first six gates create a container, use it, and destroy it. None of
 them restarted one, which is the single most ordinary thing a user does.
 
+### 6.3 `--set` was a silent no-op
+
+`orca-pair --set` writes `~/.config/orca-kit/pairing-address`, and `orca-serve`
+read `ORCA_PAIRING_ADDRESS` **first**. The kit declares that variable with a
+default of `127.0.0.1:6768`, so the env always won and the file was never
+consulted. Every `--set` reported success and changed nothing.
+
+The damage is worst on the path it exists for. `host-tunnel.sh` sets the tunnel
+hostname, then prints a pairing code — which still carried
+`"endpoint":"ws://127.0.0.1:6768"`. A phone given that code dials its own
+loopback. The script printed `advertised: ws://127.0.0.1:6768` two lines below
+its own success message and asserted nothing.
+
+Fixed both ends: the file now wins over the env (the env is a create-time
+default, the file is a deliberate override), and `host-tunnel.sh` reads
+`advertisedEndpoint` back and fails loudly if the tunnel host is not in it.
+Verified with the kit's own default present: `--set` now moves the advertised
+endpoint to `wss://…`.
+
+This is the second bug in `orca-tunnel`/`host-tunnel.sh` found by actually
+running the tunnel flow rather than reasoning about it. The first was setting
+the address before the tunnel had registered.
+
 ## 8. Version this was checked on
 
 The kit pins **v1.4.187** (released 2026-08-21). The audit in sections 1–5 was

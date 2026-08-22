@@ -54,7 +54,21 @@ else
   trap - EXIT   # leave cloudflared running; Ctrl-C this script's child yourself
 fi
 
-sbx exec "$SANDBOX" -- orca-pair --set "$url"
+sbx exec "$SANDBOX" -- orca-pair --set "$url" >/dev/null
+
+# Verify it actually took. `--set` used to be silently overridden by the kit's
+# ORCA_PAIRING_ADDRESS default, and the script happily printed a pairing code
+# that still pointed at 127.0.0.1 -- a URL the phone can only dial back to
+# itself.
+host="${url#*://}"; host="${host%%/*}"
+adv="$(sbx exec "$SANDBOX" -- orca-pair --status 2>/dev/null | jq -r .advertisedEndpoint || true)"
+case "$adv" in
+  *"$host"*) echo "advertising ${adv}" ;;
+  *) echo "FAILED: the runtime still advertises '${adv}', not ${host}." >&2
+     echo "  The pairing code would send your client to that address instead of the tunnel." >&2
+     echo "  Check ORCA_PAIRING_ADDRESS in the sandbox and ~/.config/orca-kit/pairing-address." >&2
+     exit 1 ;;
+esac
 echo
 echo "The pairing URL below is a credential -- give it only to your phone."
 sbx exec "$SANDBOX" -- orca-pair

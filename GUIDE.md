@@ -156,6 +156,11 @@ make address ADDR=https://orca.example.com   # behind a TLS proxy -> wss://
 make pair
 ```
 
+`make address` writes `~/.config/orca-kit/pairing-address`, which **wins over**
+`ORCA_PAIRING_ADDRESS`. The env var is a create-time default; the file is a
+deliberate override. (It used to be the other way round, which made every
+`--set` a silent no-op whenever the kit's default was present.)
+
 Wildcards (`*`, `0.0.0.0`, `::`) are refused — by Orca, and by the script before
 it gets there. To skip this step entirely, set `ORCA_PAIRING_ADDRESS` before
 creating the sandbox.
@@ -507,6 +512,7 @@ make logs
 | Symptom | Cause |
 | --- | --- |
 | `Missing X server or $DISPLAY` in the log, only after a restart | a stale `/tmp/.X<n>-lock` outlived its Xvfb. Fixed in `orca-serve`; on an older kit, `sbx exec orca -- rm -f /tmp/.X99-lock` then `orca-serve` |
+| pairing code still says `127.0.0.1` after setting a tunnel address | the runtime is advertising the old address — `orca-pair --status` shows the truth. Fixed; on an older kit the env default was beating the file |
 | `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
 | the sandbox stops on its own after a few minutes | `sbx` reaps it when no session is attached; the headless runtime is not one. `make hold` |
 | `no orca_server_ready block` **and no log at all** | a blocking startup command failed, so `orca-serve` never ran. `sbx` stops the chain at the first failure. Start it by hand with `sbx exec orca -- orca-serve`, then `make verify` to find which one |

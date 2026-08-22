@@ -138,10 +138,17 @@ rm -f "$PIDFILE"
 # What a CLIENT dials. It does not change the bind address -- Orca always binds
 # 0.0.0.0. Wildcards are rejected upstream.
 #
-# Order: env var, then the file (write it with `orca-pair --set <addr>`), then a
-# same-machine default that assumes `sbx ports <sandbox> --publish 6768:6768`.
-ADDR="${ORCA_PAIRING_ADDRESS:-}"
-[ -z "$ADDR" ] && [ -f "${CFG}/pairing-address" ] && ADDR="$(tr -d '[:space:]' < "${CFG}/pairing-address")"
+# Order: the FILE first, then the env var, then a same-machine default that
+# assumes `sbx ports <sandbox> --publish 6768:6768`.
+#
+# The file is a deliberate runtime override (`orca-pair --set`, which is what
+# host-tunnel.sh calls); ORCA_PAIRING_ADDRESS is a create-time default baked
+# into the kit. Reading env first meant the kit's own default -- 127.0.0.1:6768
+# -- silently beat every --set, so the tunnel flow reported success and kept
+# advertising localhost. The pairing code then told the phone to dial itself.
+ADDR=""
+[ -f "${CFG}/pairing-address" ] && ADDR="$(tr -d '[:space:]' < "${CFG}/pairing-address")"
+[ -z "$ADDR" ] && ADDR="${ORCA_PAIRING_ADDRESS:-}"
 [ -z "$ADDR" ] && ADDR="127.0.0.1:${PORT}"
 
 case "$ADDR" in
