@@ -126,10 +126,13 @@ run-notemplate:
 	sbx run $(AGENT) --name $(SANDBOX) --kit ./kit/ \
 	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
 
-## ports: pin the runtime port on the host so the pairing address is stable
+## ports: publish the runtime port -- make ports HOST_IP=100.x.y.z for a tailnet
+# Without HOST_IP this binds the host's loopback only, which is right for a
+# client on this machine and useless for anything else: a phone on the tailnet
+# cannot reach your laptop's 127.0.0.1. Bind the tailnet address instead.
 ports:
-	sbx ports $(SANDBOX) --publish $(ORCA_PORT):$(ORCA_PORT)/tcp
-	@echo "now: make pair"
+	sbx ports $(SANDBOX) --publish $(if $(HOST_IP),$(HOST_IP):,)$(ORCA_PORT):$(ORCA_PORT)/tcp
+	@echo "now: make address ADDR=$(if $(HOST_IP),$(HOST_IP),127.0.0.1):$(ORCA_PORT) && make pair"
 
 ## preview-ports: publish the per-worktree dev-server range (one call per port)
 # `sbx ports` takes a single port per --publish and rejects a range:

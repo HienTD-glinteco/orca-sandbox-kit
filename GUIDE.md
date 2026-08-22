@@ -164,7 +164,8 @@ routing before you suspect Orca.
 make ports                                   # pin 6768 so the address stays true
 make address ADDR=127.0.0.1:6768             # client on this machine
 make address ADDR=192.168.1.50:6768          # client on the LAN
-make address ADDR=100.64.1.20:6768           # tailscale on the host
+make ports HOST_IP=100.64.1.20               # tailscale: bind the tailnet IP,
+make address ADDR=100.64.1.20:6768           #   not loopback
 make address ADDR=https://orca.example.com   # behind a TLS proxy -> wss://
 make pair
 ```
@@ -398,7 +399,7 @@ command without running it, and `make help` lists every target.
 | `unhold` | `pkill -f "sbx exec orca -- sleep infinity"` | host |
 | `attach` | `sbx run --name orca` (opens the agent TUI) | host |
 | `stop` | `sbx exec orca -- orca-serve stop` then `sbx stop orca` | host |
-| `ports` | `sbx ports orca --publish 6768:6768/tcp` | host |
+| `ports` | `sbx ports orca --publish [HOST_IP:]6768:6768/tcp` | host |
 | `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
 | `address` | `sbx exec orca -- orca-pair --set $(ADDR)` | host → sandbox |

@@ -140,16 +140,29 @@ handling are measured; the WARP path is from Cloudflare's documented model.
 
 ## Option B — Tailscale on the host
 
-Upstream's own recommendation is a Tailscale address. Run it on the host, for
-the same reason as above, publish 6768, and advertise the host's tailnet IP:
+Upstream's own recommendation is a Tailscale address, and if your laptop and
+phone are already on the same tailnet this is the shortest path — no tunnel
+process at all, nothing exposed publicly, and one address that works from both.
+
+The one thing to get right: **publish on the tailnet address, not on loopback.**
+A bare `--publish 6768:6768/tcp` binds `127.0.0.1` (and `::1`), which your phone
+cannot reach however good the tailnet is.
 
 ```bash
-sbx ports orca --publish 6768:6768/tcp
-sbx exec orca -- orca-pair --set 100.64.1.20:6768
+tailscale ip -4                       # on the host, e.g. 100.64.1.20
+make ports HOST_IP=100.64.1.20        # binds the tailnet address
+make address ADDR=100.64.1.20:6768    # what both clients dial
+make pair                             # desktop / laptop browser
+make pair-mobile                      # QR for the phone
 ```
 
-The phone runs the Tailscale app and nothing is exposed publicly. This is the
-least moving parts if you already have a tailnet.
+The laptop reaches its own tailnet IP fine, so the same address serves both —
+you do not need a second publish for local use. A MagicDNS name
+(`laptop.tailnet-name.ts.net:6768`) works in place of the IP and survives an
+address change.
+
+If the phone connects and the laptop does not, or vice versa, check `sbx ports
+orca`: an old loopback-only mapping left in place is the usual cause.
 
 Running `tailscaled` **inside** the sandbox is a different proposition: it wants
 `/dev/net/tun`, and whether you get one is a property of your environment.
