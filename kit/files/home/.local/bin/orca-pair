@@ -17,9 +17,22 @@ TIMEOUT="${TIMEOUT:-120}"
 # was started with --mobile-pairing. That is a serve-time flag, so switching
 # scope means restarting the runtime.
 if [ "${1:-}" = "--mobile" ] || [ "${1:-}" = "--runtime" ]; then
+  want="${1#--}"
   mkdir -p "$CFG"
-  printf '%s\n' "${1#--}" > "${CFG}/pairing-mode"
-  echo "pairing mode set to ${1#--}"
+
+  # Only restart if the scope actually has to change. Switching costs a full
+  # runtime stop (up to 120s) and start, and asking for the scope you are
+  # already serving should cost nothing.
+  have="$(jq -Rrc 'fromjson? | select(.type == "orca_server_ready") | .pairing.scope // empty' \
+            "$LOG" 2>/dev/null | tail -1 || true)"
+  if [ "$have" = "$want" ]; then
+    printf '%s\n' "$want" > "${CFG}/pairing-mode"
+    echo "already serving ${want} pairing -- no restart needed"
+    exec orca-pair
+  fi
+
+  printf '%s\n' "$want" > "${CFG}/pairing-mode"
+  echo "pairing mode ${have:-unknown} -> ${want}; the runtime has to restart"
   # Do NOT swallow this. A clean Orca shutdown takes up to 120s and prints
   # progress while it waits; hiding it makes the command look hung.
   orca-serve restart

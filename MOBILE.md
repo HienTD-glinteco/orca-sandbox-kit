@@ -27,9 +27,15 @@ and the headless runtime in the sandbox is what it connects to.
   the web client reports that scanning is not supported. Switch scope:
 
   ```bash
-  make pair-mobile      # restarts the runtime, prints the QR to scan
+  make pair-mobile      # prints the QR to scan
   make pair-desktop     # switch back
   ```
+
+  Switching scope **restarts the runtime**, because `--mobile-pairing` is a
+  serve-time flag — expect up to two minutes for the clean shutdown. Asking for
+  the scope you are already serving costs nothing: it prints
+  `already serving mobile pairing -- no restart needed`. And `make pair` never
+  restarts anything; it just reads the current offer.
 
   Verified on v1.4.187: with `--mobile-pairing` the readiness block reports
   `pairing.scope: "mobile"` and gains `pairing.qr`; without it, `scope:

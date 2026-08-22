@@ -175,6 +175,9 @@ creating the sandbox.
 material. Never paste it into chat, a ticket, a commit, or anywhere it lands in
 a log.
 
+Switching pairing scope restarts the runtime (up to two minutes); asking for the
+scope already in use does not, and `make pair` never does.
+
 The phone app pairs from a **QR**, which only exists in mobile scope —
 `make pair-mobile` restarts the runtime with `--mobile-pairing` and prints it.
 The default scope has a web-client URL and no QR, which is why the web UI says
