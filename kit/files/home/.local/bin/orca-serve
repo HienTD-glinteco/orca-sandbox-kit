@@ -97,11 +97,19 @@ stop_runtime() {
     kill $pids 2>/dev/null || true
   fi
 
-  local waited=0
+  local waited=0 escalated=0
   while [ "$waited" -lt "$STOP_GRACE" ]; do
     [ -z "$(runtime_pids)" ] && break
     sleep 1; waited=$((waited + 1))
     [ $((waited % 15)) -eq 0 ] && echo "orca-serve: still shutting down (${waited}s)"
+    # Halfway through, widen the signal. orca-serve starts the runtime under
+    # `setsid`, so the main pid leads its own process group; a child stuck in a
+    # flush can hold the whole tree past a TERM aimed only at the leader.
+    if [ "$escalated" -eq 0 ] && [ "$waited" -ge $((STOP_GRACE / 2)) ] && [ -n "$main" ]; then
+      escalated=1
+      echo "orca-serve: no exit after ${waited}s, signalling the process group"
+      kill -TERM "-${main}" 2>/dev/null || true
+    fi
   done
 
   if [ -n "$(runtime_pids)" ]; then
@@ -115,14 +123,34 @@ stop_runtime() {
   fi
   rm -f "$PIDFILE"
   clear_singleton
+
+  # `stop` promises the runtime is down. Check, rather than assume the SIGKILL
+  # landed -- a caller about to run `sbx rm` is relying on this.
+  if [ -n "$(runtime_pids)" ]; then
+    echo "orca-serve: FAILED to stop -- still running: $(runtime_pids | tr '\n' ' ')" >&2
+    return 1
+  fi
 }
 
 case "$CMD" in
   stop)    stop_runtime; exit 0 ;;
   restart) stop_runtime ;;
   status)
-    if [ -n "$(runtime_pids)" ]; then echo "orca-serve: running (pid $(runtime_pids | tr '\n' ' '))"; exit 0
-    else echo "orca-serve: not running"; exit 1; fi ;;
+    pids="$(runtime_pids)"
+    if [ -n "$pids" ]; then
+      # Electron is multi-process: one main, two zygotes, a GPU process, a
+      # network service, the crashpad handler and Orca's daemon all match the
+      # prefix. Report the one that matters and count the rest.
+      main="$(cat "$PIDFILE" 2>/dev/null || true)"
+      n="$(echo "$pids" | grep -c .)"
+      if [ -n "$main" ] && echo "$pids" | grep -qx "$main"; then
+        echo "orca-serve: running (main pid ${main}, ${n} processes)"
+      else
+        echo "orca-serve: running (${n} processes, no pidfile: $(echo "$pids" | tr '\n' ' '))"
+      fi
+      exit 0
+    fi
+    echo "orca-serve: not running"; exit 1 ;;
   start)   ;;
   *) echo "usage: orca-serve [start|stop|restart|status]" >&2; exit 2 ;;
 esac

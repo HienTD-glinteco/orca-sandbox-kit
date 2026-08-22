@@ -234,6 +234,8 @@ upgrade-watch:
 	sbx exec $(SANDBOX) -- orca-upgrade watch $(if $(APPLY),--apply,)
 
 ## down: stop the runtime cleanly -- ALWAYS do this before `sbx rm`
+# orca-serve stop now returns non-zero if anything is still running, so a
+# failure here means do NOT proceed to sbx rm.
 # Orca flushes its project registry and worktree metadata on shutdown. `sbx rm`
 # is a kill; whatever has not been flushed is gone, mounted profile or not.
 down:
@@ -251,6 +253,13 @@ sync-scripts:
 	done
 	@sbx exec $(SANDBOX) -- bash -lc 'chmod 755 /home/agent/.local/bin/orca-*'
 	@echo "synced; 'make doctor' to check, 'sbx exec $(SANDBOX) -- orca-serve restart' to pick up serve changes"
+
+## status: is the Orca runtime up in the sandbox?
+status:
+	@sbx exec $(SANDBOX) -- orca-serve status || true
+	@sbx exec $(SANDBOX) -- orca-pair --status 2>/dev/null \
+	  | jq -r '"  advertised: " + .advertisedEndpoint + "  pairing: " + (.pairing.available|tostring) + " (" + .pairing.scope + ")"' \
+	  2>/dev/null || echo "  (no readiness block -- the runtime is not serving)"
 
 ## doctor: check the sandbox-side setup
 doctor:
@@ -281,4 +290,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off up stop pair-mobile pair-desktop sync-scripts
+        preview-ports-off up stop pair-mobile pair-desktop sync-scripts status

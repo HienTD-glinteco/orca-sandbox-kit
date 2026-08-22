@@ -83,6 +83,7 @@ make session NAME=perf WORKTREE_AGENT=opencode
 make sessions                                 # what every agent is doing
 make logs                                     # tail the runtime log
 make doctor                                   # health check
+make status                                   # is the runtime up, and what does it advertise
 make down                                     # stop the runtime cleanly
 ```
 
@@ -95,8 +96,15 @@ whatever has not been flushed is gone. A mounted profile does not save you from
 this — the first run of gate 5 failed for exactly this reason.
 
 A clean stop is slow: measured at **62 s** on a runtime that had been working,
-2–3 s on a freshly started one. `orca-serve stop` waits up to `ORCA_STOP_GRACE`
-(120 s) before escalating to SIGKILL, and tells you if it has to.
+2–3 s on a freshly started one. `orca-serve stop` signals the main process,
+widens to its process group halfway through `ORCA_STOP_GRACE` (120 s), and only
+then escalates to SIGKILL. It **verifies** afterwards and exits non-zero if
+anything is still alive — so if `make down` fails, do not go on to `sbx rm`.
+
+`orca-serve status` reports the main pid and a process count. A healthy runtime
+is 7–9 processes: Electron runs a main process, two zygotes, a GPU process, a
+network service, a crashpad handler and Orca's own daemon. That is one runtime,
+not several.
 
 ## 4. Create once, attach by name
 
@@ -380,7 +388,9 @@ command without running it, and `make help` lists every target.
 | `run` | `sbx run claude --name orca --template … --kit ./kit/ --publish 6768:6768 $(PROJECTS)` | host |
 | `up` | `tmux new-session -d -s orca 'sbx run --name orca'` | host |
 | `attach` | `sbx run --name orca` (opens the agent TUI) | host |
+| `status` | `orca-serve status` + `orca-pair --status` | host → sandbox |
 | `stop` | `orca-serve stop`, `tmux kill-session`, then `sbx stop orca` | host |
+| `sync-scripts` | `sbx cp` the orca-* helpers into a sandbox built from an older kit | host |
 | `ports` | `sbx ports orca --publish [HOST_IP:]6768:6768/tcp` | host |
 | `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
