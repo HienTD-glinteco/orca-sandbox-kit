@@ -113,7 +113,7 @@ Things that are **not** create-time, so you can still change them later:
 
 | Change | How |
 | --- | --- |
-| publish another port | `sbx ports orca --publish 3100-3119:3100-3119/tcp` |
+| publish another port | `sbx ports orca --publish 3100:3100/tcp` (one port per flag; ranges are rejected) |
 | register another project | `sbx exec orca -- orca-projects add /path` |
 | the advertised pairing address | `sbx exec orca -- orca-pair --set <addr>` |
 | add a simple mixin kit | `sbx kit add orca ./kit/` — restarts the sandbox; only `environment.variables`, `setup.install` and `permissions.network.allow` are supported, and it is rejected for kits with static files, `setup.startup` or `setup.files` (this kit has all three, so recreate instead) |
@@ -303,10 +303,24 @@ free one, records the reservation, and writes `PORT=` into the worktree's
 To reach those servers from the host:
 
 ```bash
-sbx ports orca --publish 3100-3119:3100-3119/tcp
+# `sbx ports` takes one port per --publish and rejects a range, so expand it:
+#   invalid sandbox port: "3100-3119" is not a valid port number
+make preview-ports          # loops 3100..3119
+# or by hand:
+for p in $(seq 3100 3119); do sbx ports orca --publish $p:$p/tcp; done
 ```
 
-Keep the range small. Each published port costs a userland proxy process.
+Keep the range small — each published port costs a userland proxy process, and
+`make preview-ports` now makes one `sbx ports` call per port. Narrow it on both
+sides so the hook and the publishing agree:
+
+```bash
+make preview-ports PREVIEW_PORT_BASE=3100 PREVIEW_PORT_END=3103
+# and in the sandbox, for the hook:
+#   PREVIEW_PORT_BASE=3100  PREVIEW_PORT_END=3103
+```
+
+`make preview-ports-off` unpublishes the same range.
 
 ## 10. Health
 

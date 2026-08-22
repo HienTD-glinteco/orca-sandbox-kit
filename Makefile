@@ -14,6 +14,9 @@ ORCA_PORT    ?= 6768
 AGENT        ?= claude
 # sessions to compare in `make bench`
 N            ?= 4
+# Must match the range .orca/setup.sh assigns from (PREVIEW_PORT_BASE/_END).
+PREVIEW_PORT_BASE ?= 3100
+PREVIEW_PORT_END  ?= 3119
 
 .DEFAULT_GOAL := help
 
@@ -93,9 +96,23 @@ ports:
 	sbx ports $(SANDBOX) --publish $(ORCA_PORT):$(ORCA_PORT)/tcp
 	@echo "now: make pair"
 
-## preview-ports: publish the per-worktree dev-server range
+## preview-ports: publish the per-worktree dev-server range (one call per port)
+# `sbx ports` takes a single port per --publish and rejects a range:
+#   invalid sandbox port: "3100-3119" is not a valid port number
+# So expand it. Keep the bounds equal to the ones .orca/setup.sh hands out, or
+# you publish ports no worktree uses and miss the ones they do.
 preview-ports:
-	sbx ports $(SANDBOX) --publish 3100-3119:3100-3119/tcp
+	@for p in $$(seq $(PREVIEW_PORT_BASE) $(PREVIEW_PORT_END)); do \
+	  echo "publishing $$p"; \
+	  sbx ports $(SANDBOX) --publish $$p:$$p/tcp || exit 1; \
+	done
+	@echo "published $(PREVIEW_PORT_BASE)-$(PREVIEW_PORT_END); 'sbx ports $(SANDBOX)' to list"
+
+## preview-ports-off: unpublish the same range
+preview-ports-off:
+	@for p in $$(seq $(PREVIEW_PORT_BASE) $(PREVIEW_PORT_END)); do \
+	  sbx ports $(SANDBOX) --unpublish $$p:$$p/tcp || true; \
+	done
 
 ## pair: print the pairing URL (a credential -- do not paste it anywhere)
 pair:
@@ -213,4 +230,5 @@ libs:
         policy run run-notemplate ports preview-ports pair address projects \
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
-        profile-bind profile-status upgrade-check upgrade upgrade-watch down
+        profile-bind profile-status upgrade-check upgrade upgrade-watch down \
+        preview-ports-off
