@@ -239,6 +239,19 @@ upgrade-watch:
 down:
 	sbx exec $(SANDBOX) -- orca-serve stop
 
+## sync-scripts: push the repo's orca-* helpers into a running sandbox
+# For a sandbox created from an older kit. `sbx kit add` cannot update a kit
+# with static files or startup commands, and recreating loses the sandbox --
+# this copies the scripts in place instead. Recreate when convenient; this is
+# for not having to.
+sync-scripts:
+	@for b in orca-serve orca-pair orca-projects orca-profile orca-state orca-upgrade orca-tunnel; do \
+	  sbx cp kit/files/home/.local/bin/$$b $(SANDBOX):/home/agent/.local/bin/$$b || exit 1; \
+	  echo "  $$b"; \
+	done
+	@sbx exec $(SANDBOX) -- bash -lc 'chmod 755 /home/agent/.local/bin/orca-*'
+	@echo "synced; 'make doctor' to check, 'sbx exec $(SANDBOX) -- orca-serve restart' to pick up serve changes"
+
 ## doctor: check the sandbox-side setup
 doctor:
 	sbx exec $(SANDBOX) -- bash -s < scripts/doctor.sh
@@ -268,4 +281,4 @@ libs:
         projects-list clone tunnel tunnel-in-sandbox attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
-        preview-ports-off up stop pair-mobile pair-desktop
+        preview-ports-off up stop pair-mobile pair-desktop sync-scripts
