@@ -93,8 +93,14 @@ echo "  installer + $(ls "${HERE}"/kit/files/home/.local/libexec/packages/*.txt 
 step "installing Orca (this takes a few minutes the first time)"
 in_box 'sudo -n bash /home/agent/.local/libexec/install-orca.sh' \
   || die "install-orca.sh failed.
-  If it stopped on a missing library, run scripts/find-missing-libs.sh for
-  ${base} and extend kit/files/home/.local/libexec/packages/."
+  Read the last line above before re-running:
+    curl: (56) / (18) / 'unexpected eof'  the download was cut mid-stream. It
+        retries and resumes now, so just re-run this command.
+    sha256sum: WARNING                    a truncated or wrong asset; re-run.
+    'error while loading shared libraries' a missing library -- run
+        scripts/find-missing-libs.sh for ${base} and extend
+        kit/files/home/.local/libexec/packages/.
+  This script is idempotent; re-running it skips everything already done."
 
 # --- helpers -----------------------------------------------------------------
 # Delegated to sync-scripts so the list of helpers lives in exactly one place.

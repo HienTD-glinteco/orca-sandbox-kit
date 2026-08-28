@@ -53,7 +53,17 @@ trap 'rm -rf "$tmp"' EXIT
 
 # -sS when stderr is not a terminal: the progress meter turns an upgrade log
 # into 200 lines of carriage returns.
-curl -fL --retry 3 $( [ -t 2 ] || echo -sS ) \
+#
+# --retry on its own does NOT cover the failure this download actually hits.
+# curl counts only timeouts and 408/429/5xx as transient, so a connection cut
+# part-way through the ~200 MB asset -- `curl: (56) OpenSSL SSL_read: ...
+# unexpected eof while reading` -- aborts the install outright with no retry.
+# That is exactly what a sandbox's intercepting egress proxy produces on a long
+# transfer. --retry-all-errors covers it; -C - makes each attempt resume from
+# the bytes already on disk instead of starting the 200 MB over, and the
+# sha256sum below is what catches a resume that went wrong.
+curl -fL --retry 5 --retry-all-errors --retry-delay 3 -C - --connect-timeout 20 \
+  $( [ -t 2 ] || echo -sS ) \
   "https://github.com/stablyai/orca/releases/download/${ORCA_VERSION}/orca-linux.AppImage" \
   -o "$tmp/orca.AppImage"
 

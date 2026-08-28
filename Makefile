@@ -98,7 +98,7 @@ up:
 	  tmux new-session -d -s $(SANDBOX) 'sbx run --name $(SANDBOX)'; \
 	  echo "$(SANDBOX) up in tmux; 'tmux attach -t $(SANDBOX)' to see the agent"; \
 	fi
-	@$(MAKE) --no-print-directory serve SANDBOX=$(SANDBOX)
+	@$(MAKE) --no-print-directory serve SANDBOX=$(SANDBOX) SERVE_OPTIONAL=1
 
 ## serve: make sure the Orca runtime is running inside the sandbox
 # Holding the box up and running the runtime are two different things, and only
@@ -108,8 +108,19 @@ up:
 # after sbx reaps it and ssh wakes it -- the box comes back with the ports still
 # published and nothing listening behind them. orca-serve exits 0 when a runtime
 # already owns the profile, so this is safe to run any time.
+# SERVE_OPTIONAL=1 (what `up` passes) turns "Orca is not installed here yet"
+# into a note instead of an error, so `make up && make setup` works on a box
+# that has never been set up -- holding it up is a precondition of setup, not a
+# consequence of it. Called on its own, `make serve` still fails in that case:
+# nothing is serving, and saying otherwise would be a lie.
 serve:
-	@sbx exec $(SANDBOX) -- orca-serve
+	@if sbx exec $(SANDBOX) -- test -x /home/agent/.local/bin/orca-serve 2>/dev/null; then \
+	  sbx exec $(SANDBOX) -- orca-serve; \
+	else \
+	  echo "$(SANDBOX): no orca-serve -- Orca is not installed in this sandbox yet." >&2; \
+	  echo "  next: make setup SANDBOX=$(SANDBOX)" >&2; \
+	  [ "$(SERVE_OPTIONAL)" = "1" ]; \
+	fi
 
 ## attach: re-attach to the existing sandbox -- opens the agent TUI
 attach:
