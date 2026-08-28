@@ -52,8 +52,6 @@ for b in claude opencode pi omp codex; do
   [ -n "$path" ] && ok "${b} -> ${path}"
 done
 command -v claude >/dev/null || bad "claude not on PATH -- Orca finds agents by binary name"
-command -v cloudflared >/dev/null && ok "cloudflared $(cloudflared --version 2>/dev/null | awk '{print $3}')" \
-                                  || warn "cloudflared absent -- 'orca-tunnel' unavailable (see MOBILE.md)"
 
 echo
 echo "projects"

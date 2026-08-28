@@ -16,7 +16,12 @@
 set -euo pipefail
 
 SANDBOX="${SANDBOX:-orca}"
+# Two different ports. The runtime binds 6768 INSIDE the sandbox and that never
+# changes; the host side must not be 6768 on a machine that also runs the Orca
+# desktop app, because the desktop's own runtime already owns it -- the tunnel
+# would then front the desktop, not the sandbox.
 PORT="${ORCA_PORT:-6768}"
+HOST_PORT="${HOST_PORT:-6769}"
 LOG="${TMPDIR:-/tmp}/orca-host-tunnel.$$.log"
 
 command -v sbx >/dev/null || { echo "sbx not found -- run this on the host" >&2; exit 1; }
@@ -27,18 +32,18 @@ command -v cloudflared >/dev/null || {
   exit 1; }
 
 # The tunnel's origin is the published host port, so it must exist first.
-sbx ports "$SANDBOX" --publish "${PORT}:${PORT}/tcp" >/dev/null 2>&1 || true
-curl -fsS --noproxy '*' --max-time 5 -o /dev/null "http://127.0.0.1:${PORT}/web-index.html" || {
-  echo "Nothing is answering on 127.0.0.1:${PORT}." >&2
+sbx ports "$SANDBOX" --publish "${HOST_PORT}:${PORT}/tcp" >/dev/null 2>&1 || true
+curl -fsS --noproxy '*' --max-time 5 -o /dev/null "http://127.0.0.1:${HOST_PORT}/web-index.html" || {
+  echo "Nothing is answering on 127.0.0.1:${HOST_PORT}." >&2
   echo "  Check: sbx ports ${SANDBOX}    and    sbx exec ${SANDBOX} -- orca-pair --status" >&2
   exit 1; }
-echo "origin ok: http://127.0.0.1:${PORT}"
+echo "origin ok: http://127.0.0.1:${HOST_PORT}"
 
 if [ -n "${1:-}" ]; then
   url="$1"
   echo "using the tunnel you already run for ${url}"
 else
-  cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${PORT}" >"$LOG" 2>&1 &
+  cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${HOST_PORT}" >"$LOG" 2>&1 &
   pid=$!
   trap 'kill $pid 2>/dev/null || true' EXIT
   echo "waiting for the tunnel ..."

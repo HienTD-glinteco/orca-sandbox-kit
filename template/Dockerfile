@@ -34,10 +34,6 @@ ARG ORCA_SHA256=cf8fb8fccb5f573f0601f76a5e2bc69692752ac7ae9381fd2ac9947a4e27f075
 #   image does not ship. Add bun first if you want it.
 ARG EXTRA_AGENT_PACKAGES="opencode-ai @earendil-works/pi-coding-agent"
 
-# cloudflared, for reaching the runtime from a phone over the internet without
-# opening an inbound port. See MOBILE.md. Set to 0 to skip.
-ARG INSTALL_CLOUDFLARED=1
-
 USER root
 COPY kit/files/home/.local/libexec/ /usr/local/libexec/orca/
 RUN ORCA_VERSION="${ORCA_VERSION}" \
@@ -50,20 +46,6 @@ RUN set -eux; \
     if [ -n "${EXTRA_AGENT_PACKAGES}" ]; then \
       npm install -g ${EXTRA_AGENT_PACKAGES}; \
       npm cache clean --force; \
-    fi
-
-# --- cloudflared -------------------------------------------------------------
-RUN set -eux; \
-    if [ "${INSTALL_CLOUDFLARED}" = "1" ]; then \
-      arch="$(dpkg --print-architecture)"; \
-      curl -fL --retry 3 \
-        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}.deb" \
-        -o /tmp/cloudflared.deb; \
-      apt-get update -qq; \
-      apt-get install -y -qq /tmp/cloudflared.deb; \
-      rm -f /tmp/cloudflared.deb; \
-      rm -rf /var/lib/apt/lists/*; \
-      cloudflared --version; \
     fi
 
 # Fail the build if an agent binary did not land on PATH -- a silently missing

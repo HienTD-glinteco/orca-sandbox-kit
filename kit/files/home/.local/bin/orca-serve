@@ -170,17 +170,23 @@ rm -f "$PIDFILE"
 # 0.0.0.0. Wildcards are rejected upstream.
 #
 # Order: the FILE first, then the env var, then a same-machine default that
-# assumes `sbx ports <sandbox> --publish 6768:6768`.
+# assumes the port has been published on the host. The host side must not be
+# 6768 -- the Orca desktop app owns that one -- so the default is 6769.
 #
 # The file is a deliberate runtime override (`orca-pair --set`, which is what
 # host-tunnel.sh calls); ORCA_PAIRING_ADDRESS is a create-time default baked
-# into the kit. Reading env first meant the kit's own default -- 127.0.0.1:6768
-# -- silently beat every --set, so the tunnel flow reported success and kept
+# into the kit. Reading env first meant the kit's own default -- then
+# 127.0.0.1:6768 -- silently beat every --set, so the tunnel flow reported success and kept
 # advertising localhost. The pairing code then told the phone to dial itself.
 ADDR=""
 [ -f "${CFG}/pairing-address" ] && ADDR="$(tr -d '[:space:]' < "${CFG}/pairing-address")"
 [ -z "$ADDR" ] && ADDR="${ORCA_PAIRING_ADDRESS:-}"
-[ -z "$ADDR" ] && ADDR="127.0.0.1:${PORT}"
+# Last resort, and deliberately NOT :${PORT}. ${PORT} is what Orca binds inside
+# the sandbox; the host side is a different number, and it must not be 6768
+# because the Orca desktop app already listens there. A client sent to 6768
+# reaches the desktop, gets through the key exchange, and dies at authentication
+# with a token the desktop's registry has never seen.
+[ -z "$ADDR" ] && ADDR="127.0.0.1:${ORCA_HOST_PORT:-6769}"
 
 # Pairing scope. The default offer is scoped "runtime" and carries a web-client
 # URL; the mobile app pairs from a QR instead, and asking for one needs

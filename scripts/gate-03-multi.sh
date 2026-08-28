@@ -21,7 +21,7 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || {
   echo "  image not built -- run 'make template'" >&2; exit 1; }
 
 docker run -d --name "$NAME" --entrypoint bash "$IMAGE" -lc 'sleep 1200' >/dev/null
-for b in orca-serve orca-pair orca-projects orca-tunnel; do
+for b in orca-serve orca-pair orca-projects; do
   docker cp "kit/files/home/.local/bin/$b" "$NAME:/home/agent/.local/bin/$b"
 done
 docker exec -u 0 "$NAME" bash -lc 'chmod 0755 /home/agent/.local/bin/orca-* && chown agent:agent /home/agent/.local/bin/orca-*'

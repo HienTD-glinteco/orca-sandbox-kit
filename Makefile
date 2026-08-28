@@ -11,12 +11,18 @@ TEMPLATE     ?= orca-sandbox-template:v1.4.187
 BASE         ?= docker/sandbox-templates:claude-code
 ORCA_VERSION ?= v1.4.187
 ORCA_PORT    ?= 6768
+# Host-side port for `make ports` and `make tunnel`. Deliberately NOT 6768:
+# that is the Orca desktop app's own runtime port, and a client pointed at it
+# reaches the desktop instead of the sandbox -- it connects, exchanges keys, and
+# dies at authentication with a token the desktop has never seen. Prefer
+# `make pair-all`, which picks a free one per sandbox instead of pinning any.
+HOST_PORT    ?= 6769
 AGENT        ?= claude
 # sessions to compare in `make bench`
 N            ?= 4
 # Must match the range .orca/setup.sh assigns from (PREVIEW_PORT_BASE/_END).
 PREVIEW_PORT_BASE ?= 3100
-PREVIEW_PORT_END  ?= 3109
+PREVIEW_PORT_END  ?= 3119
 
 .DEFAULT_GOAL := help
 
@@ -28,7 +34,8 @@ help:
 	@echo
 	@echo '  first run:  make template template-load policy'
 	@echo '              make run PROJECTS="~/work/a ~/work/b ~/ref:ro"'
-	@echo "              make pair          # or 'make tunnel' for a phone"
+	@echo '              make up            # REQUIRED -- holds the box AND starts the runtime'
+	@echo "              make pair-all      # desktop + phone, one command"
 	@echo "  after that: make attach       # name only, no flags"
 
 # ------------------------------------------------------------- template ---
@@ -90,8 +97,19 @@ up:
 	else \
 	  tmux new-session -d -s $(SANDBOX) 'sbx run --name $(SANDBOX)'; \
 	  echo "$(SANDBOX) up in tmux; 'tmux attach -t $(SANDBOX)' to see the agent"; \
-	  echo "next: make pair"; \
 	fi
+	@$(MAKE) --no-print-directory serve SANDBOX=$(SANDBOX)
+
+## serve: make sure the Orca runtime is running inside the sandbox
+# Holding the box up and running the runtime are two different things, and only
+# a sandbox created with `--kit ./kit/` does the second one for you: the kit
+# registers a startup command that runs on every container start. A sandbox
+# adopted with `make setup` has no startup command, so after `sbx stop` -- or
+# after sbx reaps it and ssh wakes it -- the box comes back with the ports still
+# published and nothing listening behind them. orca-serve exits 0 when a runtime
+# already owns the profile, so this is safe to run any time.
+serve:
+	@sbx exec $(SANDBOX) -- orca-serve
 
 ## attach: re-attach to the existing sandbox -- opens the agent TUI
 attach:
@@ -106,22 +124,27 @@ stop:
 ## run: create the sandbox ONCE -- make run PROJECTS="~/a ~/b ~/ref:ro"
 # The FIRST path is the primary workspace; extras keep their host paths and are
 # always mounted directly, so --clone only isolates the first one.
+# No --publish here on purpose. It used to pin $(ORCA_PORT) on both sides, which
+# is wrong twice over: 6768 belongs to the desktop Orca on this machine, and a
+# second sandbox would collide with the first. Publishing is a runtime decision
+# now -- `make pair-all` picks a free host port and publishes it for both
+# clients. Use `make ports` only for the cases it does not cover.
 run:
-	sbx run $(AGENT) --name $(SANDBOX) --template $(TEMPLATE) --kit ./kit/ \
-	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
+	sbx run $(AGENT) --name $(SANDBOX) --template $(TEMPLATE) --kit ./kit/ $(PROJECTS)
 
 ## run-notemplate: same, but let the kit install Orca at creation (nothing to build)
 run-notemplate:
-	sbx run $(AGENT) --name $(SANDBOX) --kit ./kit/ \
-	  --publish $(ORCA_PORT):$(ORCA_PORT) $(PROJECTS)
+	sbx run $(AGENT) --name $(SANDBOX) --kit ./kit/ $(PROJECTS)
 
 ## ports: publish the runtime port -- make ports HOST_IP=100.x.y.z for a tailnet
 # Without HOST_IP this binds the host's loopback only, which is right for a
 # client on this machine and useless for anything else: a phone on the tailnet
 # cannot reach your laptop's 127.0.0.1. Bind the tailnet address instead.
+# HOST_PORT defaults to the container port, but must differ from 6768 on any
+# machine that also runs the Orca desktop app, and from every other sandbox's.
 ports:
-	sbx ports $(SANDBOX) --publish $(if $(HOST_IP),$(HOST_IP):,)$(ORCA_PORT):$(ORCA_PORT)/tcp
-	@echo "now: make address ADDR=$(if $(HOST_IP),$(HOST_IP),127.0.0.1):$(ORCA_PORT) && make pair"
+	sbx ports $(SANDBOX) --publish $(if $(HOST_IP),$(HOST_IP):,)$(HOST_PORT):$(ORCA_PORT)/tcp
+	@echo "now: make address ADDR=$(if $(HOST_IP),$(HOST_IP),127.0.0.1):$(HOST_PORT) && make pair"
 
 ## preview-ports: publish the per-worktree dev-server range (one call per port)
 # `sbx ports` takes a single port per --publish and rejects a range:
@@ -141,7 +164,24 @@ preview-ports-off:
 	  sbx ports $(SANDBOX) --unpublish $$p:$$p/tcp || true; \
 	done
 
+## setup: first-time setup of an EXISTING sandbox, then pair both clients -- make setup SANDBOX=box1
+# For a sandbox not created with `--kit ./kit/`. Installs Orca and the helpers
+# with sbx cp/exec (a kit cannot be added after create), starts the runtime,
+# then hands off to pair-all. Idempotent; safe to re-run.
+setup:
+	@bash scripts/setup-sandbox.sh $(SANDBOX) $(PORT)
+
+## pair-all: pair BOTH desktop and phone with one sandbox -- make pair-all SANDBOX=box1 [PORT=6769]
+# The default way to bring a new sandbox online. Picks a free host port,
+# publishes it twice (loopback for the desktop, tailnet for the phone), and
+# issues one link per client -- they need different endpoints and different
+# scopes, and neither flip disturbs a client that is already paired.
+# scripts/pair-sandbox.sh carries the why for each of those three facts.
+pair-all:
+	@bash scripts/pair-sandbox.sh $(SANDBOX) $(PORT)
+
 ## pair: print the pairing URL (a credential -- do not paste it anywhere)
+# Reads the CURRENT offer; changes nothing. Use pair-all to set one up.
 pair:
 	sbx exec $(SANDBOX) -- orca-pair
 
@@ -153,7 +193,7 @@ pair-mobile:
 pair-desktop:
 	sbx exec $(SANDBOX) -- orca-pair --runtime
 
-## address: set the address clients dial -- make address ADDR=192.168.1.50:6768
+## address: set the address clients dial -- make address ADDR=192.168.1.50:6769
 address:
 	@test -n "$(ADDR)" || { echo "usage: make address ADDR=<host-or-ip>[:port]" >&2; exit 1; }
 	sbx exec $(SANDBOX) -- orca-pair --set "$(ADDR)"
@@ -176,11 +216,7 @@ clone:
 # The tunnel client runs on your machine, not in the sandbox: cloudflared pins
 # Cloudflare's CA, which an intercepting sandbox egress can never satisfy.
 tunnel:
-	SANDBOX=$(SANDBOX) ORCA_PORT=$(ORCA_PORT) ./scripts/host-tunnel.sh $(URL)
-
-## tunnel-in-sandbox: try cloudflared inside the sandbox (needs permissive egress)
-tunnel-in-sandbox:
-	sbx exec $(SANDBOX) -- orca-tunnel quick
+	SANDBOX=$(SANDBOX) ORCA_PORT=$(ORCA_PORT) HOST_PORT=$(HOST_PORT) ./scripts/host-tunnel.sh $(URL)
 
 ## session: create a worktree -- make session NAME=fix-login WORKTREE_AGENT=pi
 session:
@@ -188,6 +224,12 @@ session:
 	sbx exec $(SANDBOX) -- orca worktree create --name "$(NAME)" \
 	  $(if $(filter-out none,$(or $(WORKTREE_AGENT),claude)),--agent $(or $(WORKTREE_AGENT),claude),) \
 	  --setup run $(if $(PROMPT),--prompt "$(PROMPT)",) --json
+
+## fanout: create several sessions at once -- make fanout ARGS="name1 'prompt' name2 'prompt'"
+# Wrapper over `make session`; scripts/fanout.sh has the naming caveat.
+fanout:
+	@test -n "$(ARGS)" || { echo 'usage: make fanout ARGS="<name> <prompt> [<name> <prompt>...]"' >&2; exit 1; }
+	@SANDBOX=$(SANDBOX) bash scripts/fanout.sh $(ARGS)
 
 ## sessions: what every agent is doing
 sessions:
@@ -247,7 +289,7 @@ down:
 # this copies the scripts in place instead. Recreate when convenient; this is
 # for not having to.
 sync-scripts:
-	@for b in orca-serve orca-pair orca-projects orca-profile orca-state orca-upgrade orca-tunnel; do \
+	@for b in orca-serve orca-pair orca-projects orca-profile orca-state orca-upgrade; do \
 	  sbx cp kit/files/home/.local/bin/$$b $(SANDBOX):/home/agent/.local/bin/$$b || exit 1; \
 	  echo "  $$b"; \
 	done
@@ -287,7 +329,7 @@ libs:
 
 .PHONY: help template template-load template-push kit-validate kit-pack kit-push \
         policy run run-notemplate ports preview-ports pair address projects \
-        projects-list clone tunnel tunnel-in-sandbox attach session sessions \
+        projects-list clone tunnel attach session sessions \
         logs doctor verify bench libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
         preview-ports-off up stop pair-mobile pair-desktop sync-scripts status

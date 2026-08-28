@@ -39,14 +39,6 @@ permissions:
       - login.onorca.dev
       - relay.onorca.dev
       - "*.relay.onorca.dev"
-      # cloudflared, for the phone-over-internet path in MOBILE.md. Drop these
-      # if you reach the runtime over Tailscale or a LAN instead.
-      - api.trycloudflare.com
-      - "*.trycloudflare.com"
-      - "*.argotunnel.com"
-      - region1.v2.argotunnel.com
-      - region2.v2.argotunnel.com
-      - update.argotunnel.com
     deny:
       # Orca's telemetry. Blocking costs nothing but a DNS error per flush; not
       # blocking it just means the sandbox talks to PostHog. Deny beats allow,
@@ -54,8 +46,11 @@ permissions:
       - us.i.posthog.com
 
 # ------------------------------------------------------------------ ports ---
-# Host ports are ephemeral on 127.0.0.1 unless pinned. For a stable pairing
-# address, pin it on the host:  sbx ports <sandbox> --publish 6768:6768
+# Host ports are ephemeral on 127.0.0.1 unless pinned. Pin one with
+# `make pair-all`, which picks a free HOST port and publishes it for both
+# clients. Do NOT pin 6768 on the host: that is the Orca desktop app's own
+# port, and a client that dials it reaches the desktop instead -- it connects,
+# then fails at authentication with a token the desktop has never seen.
 ports:
   - container: 6768
     protocol: tcp
@@ -71,11 +66,13 @@ environment:
     # The address CLIENTS dial. It does not change the bind address -- Orca
     # always binds 0.0.0.0. Override per sandbox at runtime with
     # `orca-pair --set <addr>`, or edit this value before creating the sandbox.
-    #   same machine, port pinned .... 127.0.0.1:6768
-    #   another machine on the LAN ... <host-lan-ip>:6768
-    #   tailscale .................... <tailnet-ip>:6768
+    # The host-side port is 6769+ on any machine that also runs the Orca
+    # desktop app; only the CONTAINER port stays 6768.
+    #   same machine, port pinned .... 127.0.0.1:6769
+    #   another machine on the LAN ... <host-lan-ip>:6769
+    #   tailscale .................... <tailnet-ip>:6769
     #   behind a TLS proxy ........... https://orca.example.com/runtime
-    ORCA_PAIRING_ADDRESS: "127.0.0.1:6768"
+    ORCA_PAIRING_ADDRESS: "127.0.0.1:6769"
     # Colon-separated absolute paths registered with the runtime at every start.
     # Mount them at create time and they keep their host paths:
     #   sbx run claude ~/work/project-a ~/work/project-b ~/reference:ro
@@ -118,7 +115,6 @@ setup:
         /home/agent/.local/bin/orca-serve
         /home/agent/.local/bin/orca-pair
         /home/agent/.local/bin/orca-projects
-        /home/agent/.local/bin/orca-tunnel
         /home/agent/.local/bin/orca-state
         /home/agent/.local/bin/orca-profile
         /home/agent/.local/bin/orca-upgrade

@@ -266,7 +266,8 @@ and never started Orca again. And its stop path allowed 20 s before escalating
 to SIGKILL, which is a third of what a busy runtime actually needs; the script
 was killing the process it had just asked to flush its state.
 
-That finding also caught a bug in this kit's own `orca-tunnel`: it set the
+That finding also caught a bug in this kit's own `orca-tunnel` (since removed —
+see the note under §6.3): it set the
 pairing address the moment a URL appeared, before the tunnel had registered a
 connection — leaving the runtime advertising a hostname that resolves and
 answers nothing. It now waits for `Registered tunnel connection` and prints the
@@ -434,6 +435,14 @@ endpoint to `wss://…`.
 This is the second bug in `orca-tunnel`/`host-tunnel.sh` found by actually
 running the tunnel flow rather than reasoning about it. The first was setting
 the address before the tunnel had registered.
+
+`orca-tunnel` — the in-sandbox one — has since been **removed** from the kit. It
+could never work on the default egress policy (the pinned-CA finding above), so
+the kit was shipping, chmod-ing, allow-listing six Cloudflare domains for and
+installing a 35 MB binary in aid of a path that fails by construction.
+`scripts/host-tunnel.sh`, which runs outside the boundary, stays. The two
+bugs recorded here are kept because they are what the gates caught, not because
+the script survived.
 
 ### 6.4 sbx stops a sandbox that nothing is attached to
 

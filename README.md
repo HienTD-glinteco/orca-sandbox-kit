@@ -8,8 +8,8 @@ steered from a desktop, a browser or a phone.
   runtime; worktrees for all of them live in one place
 - **many agents** — Claude Code, OpenCode and Pi are installed and launchable
   per worktree; Orca finds an agent by its binary name on PATH
-- **from a phone** — see [MOBILE.md](MOBILE.md), including why the tunnel client
-  belongs on the host rather than in the sandbox
+- **from a phone** — one command pairs the desktop and the phone to the same
+  sandbox; [MOBILE.md](MOBILE.md) covers a phone off the tailnet
 - **disposable sandbox** — keep the Orca profile on a host-mounted directory and
   a recreated sandbox comes back paired, with its projects and ports intact
 
@@ -25,8 +25,16 @@ make template          # build the image with Orca baked in (once, ~5 min)
 make template-load     # hand it to the sandbox runtime (no registry needed)
 make policy            # allow the domains the kit needs
 make run PROJECTS="~/work/project-a ~/work/project-b"
-make pair              # pairing URL for your client -- treat it as a password
+make up                # hold the box up AND start the runtime -- not optional
+make pair-all          # pair the desktop AND the phone, one command
 ```
+
+`make up` is not optional and must come **before** anything that talks to the
+runtime. `sbx` stops a sandbox when no agent session is attached, and an open
+SSH session, a background `sbx exec` and `sbx run --detached` were all measured
+not to hold it. A box that stops takes the runtime with it and comes back as a
+fresh container with nothing restarting it — while `sbx ls` still says
+"running", because it is describing the new container.
 
 Then, day to day:
 
@@ -50,18 +58,20 @@ make down                            # stop cleanly -- always, before sbx rm
 | | |
 | --- | --- |
 | **[GUIDE.md](GUIDE.md)** | setup, everyday use, what each `make` target runs, every supported setting |
-| [MOBILE.md](MOBILE.md) | reaching the runtime over the internet; Cloudflare Access; why cloudflared cannot run in the sandbox |
+| [MOBILE.md](MOBILE.md) | a phone off the tailnet: cloudflared on the host, Cloudflare Access, and Orca Relay |
 | [AUDIT.md](AUDIT.md) | what was measured, what the usual advice gets wrong, and the mistakes this kit made on the way |
 
 ## What's in it
 
 | | |
 | --- | --- |
-| `kit/spec.yaml` | schema v2 mixin over `claude`: network allow/deny, port 6768, env, install + startup commands, agent instructions |
-| `kit/files/home/.local/bin/` | `orca-serve`, `orca-pair`, `orca-projects`, `orca-profile`, `orca-state`, `orca-upgrade`, `orca-tunnel` |
+| `kit/spec.yaml` | schema v2 mixin over `claude`: network allow/deny, the container port, env, install + startup commands, agent instructions |
+| `kit/files/home/.local/bin/` | `orca-serve`, `orca-pair`, `orca-projects`, `orca-profile`, `orca-state`, `orca-upgrade` |
 | `kit/files/home/.local/libexec/` | `install-orca.sh` + verified package lists — the same installer the template uses |
 | `template/Dockerfile` | bakes that installer and the agent CLIs into the sandbox base image |
 | `orca/` | `orca.yaml` + lifecycle hooks that give each worktree its own dev-server port |
+| `scripts/setup-sandbox.sh` | adopt a sandbox that was created without the kit — one command |
+| `scripts/pair-sandbox.sh` | publish a free host port and issue one pairing link per client |
 | `scripts/gate-*.sh` | the seven tests that decide whether this works, with plain docker |
 | `scripts/bench-topology.sh` | N sandboxes vs one sandbox with N worktrees, measured |
 | `scripts/doctor.sh` | sandbox-side health check |
@@ -75,7 +85,7 @@ with the template baked in it prints "already installed" and exits 0.
 make verify
 ```
 
-Six gates, run against the template image with plain docker — no `sbx`, no
+Seven gates, run against the template image with plain docker — no `sbx`, no
 sandbox, no config:
 
 1. the runtime reaches serve mode as the non-root `agent` user, binds a
@@ -91,7 +101,6 @@ sandbox, no config:
    directory and B mounts the same one
 6. the kit's own install and startup commands, read out of `spec.yaml` and run
    in order with only the spec's defaults, then rerun to simulate a restart
-
 7. the runtime comes back after the container is stopped and started — Orca
    leaves an X lock in `/tmp` that outlives its own Xvfb, and without clearing
    it the second start dies with `Missing X server or $DISPLAY`

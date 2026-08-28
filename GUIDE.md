@@ -32,10 +32,30 @@ make template          # build the image with Orca baked in (~5 min, once)
 make template-load     # hand it to the sandbox runtime (no registry needed)
 make policy            # allow the domains the kit needs
 make run PROJECTS="~/work/project-a ~/work/project-b ~/reference:ro"
-make pair              # the pairing URL for your Orca desktop / browser client
+make up                # hold the sandbox up -- see below, this is not optional
+make pair-all          # desktop + phone, one command
 ```
 
-That is the whole setup. `make run` is a **create-time** command and runs
+That is the whole setup.
+
+**`make up` first, always.** It does two separate things, and the difference
+matters: it holds the sandbox up, *and* it makes sure the runtime is actually
+running inside it (`make serve` on its own does only the second).
+
+Only a sandbox created with `--kit ./kit/` restarts its own runtime, because the
+kit registers a startup command that runs on every container start. A sandbox
+adopted with `make setup` has none — so after `sbx stop`, or after `sbx` reaps it
+and an ssh connection wakes it, the box comes back with **the ports still
+published and nothing listening behind them**. Waking the box is not the same as
+bringing Orca back.
+
+`sbx` reaps a sandbox once no agent session is
+attached, and the headless runtime is not one. An open SSH session does not hold
+it either. Everything downstream — installing, pairing, a paired client — dies
+with the box, and the evidence is deliberately misleading: `sbx ls` reports
+"running" about the *replacement* container, `serve.log` still ends at a healthy
+`orca_server_ready`, and the published port answers with a connection reset. The
+tell is a `serve.log` mtime older than the sandbox's own boot time. `make run` is a **create-time** command and runs
 **once** — see [§4](#4-create-once-attach-by-name).
 
 **Skip the template** if you would rather not build an image: `make
@@ -88,7 +108,15 @@ make down                                     # stop the runtime cleanly
 ```
 
 `make session` accepts `PROMPT="..."` to hand the agent an opening instruction,
-and `WORKTREE_AGENT=none` to create the worktree without launching one.
+and `WORKTREE_AGENT=none` to create the worktree without launching one. To start
+several at once, `make fanout` takes alternating name/prompt pairs:
+
+```bash
+make fanout ARGS="fix-login 'fix the login redirect' tidy-tests 'split the slow tests'"
+```
+
+Names become branch names. Leave one blank and Orca picks a sea-creature name —
+fine alone, a collision waiting to happen if several people share one runtime.
 
 **Always `make down` before `sbx rm`.** Orca flushes its project registry,
 worktree metadata and terminal history on shutdown; `sbx rm` is a kill, and
@@ -127,13 +155,16 @@ Still changeable afterwards:
 | --- | --- |
 | publish another port | `make ports`, `make preview-ports` |
 | register another project | `make projects PATHS="/path/a /path/b"` |
-| the advertised pairing address | `make address ADDR=192.168.1.50:6768` |
+| the advertised pairing address | `make address ADDR=192.168.1.50:6769` |
 | the Orca version | `make upgrade` |
 
 Not changeable: adding this kit to an existing sandbox. `sbx kit add` supports
 only `environment.variables`, `setup.install` and `permissions.network.allow`,
 and is rejected for kits with static files or `setup.startup` — this kit has
-both. Recreate instead.
+both. `make setup SANDBOX=<name>` covers the case another way: it copies the
+installer and the helpers in with `sbx cp`, installs Orca and starts the
+runtime. What it cannot give you is the kit's **startup command**, so an adopted
+sandbox does not restart its own runtime — see [§2](#2-first-time-setup).
 
 ## 5. Reachability — the part that actually goes wrong
 
@@ -142,7 +173,7 @@ your client (Orca desktop / browser / phone)
       |  dials whatever the pairing address advertises
       v
 host machine
-      |  make ports        -> publishes 6768 on the host
+      |  make ports        -> publishes 6769 -> 6768 on the host
       v
 sandbox  ......... the boundary; Orca runs here, bound to 0.0.0.0:6768
 ```
@@ -152,15 +183,23 @@ written into the pairing offer. If it does not route to the published port, the
 offer still looks valid and simply never connects — so when pairing fails, check
 routing before you suspect Orca.
 
+For a sandbox on this machine, do not assemble this by hand — `make pair-all`
+picks a free port, publishes it for both clients and issues both links
+([§5a](#5a-desktop-and-phone-on-the-same-sandbox)). The pieces below are for the
+cases it does not cover: a LAN client, or a TLS proxy in front.
+
 ```bash
-make ports                                   # pin 6768 so the address stays true
-make address ADDR=127.0.0.1:6768             # client on this machine
-make address ADDR=192.168.1.50:6768          # client on the LAN
-make ports HOST_IP=100.64.1.20               # tailscale: bind the tailnet IP,
-make address ADDR=100.64.1.20:6768           #   not loopback
+make up                                      # first, always
+make ports HOST_IP=192.168.1.50              # publish where the client can reach it
+make address ADDR=192.168.1.50:6769          # what that client dials (HOST_PORT)
 make address ADDR=https://orca.example.com   # behind a TLS proxy -> wss://
-make pair
+make pair                                    # read the current offer
 ```
+
+**Never advertise 6768 for a sandbox on a machine that also runs the Orca
+desktop app.** The desktop's own runtime owns that port, so the client reaches
+*it* instead and fails at authentication with a token the desktop has never
+seen — an `Authentication rejected` that says nothing about ports. Use 6769+.
 
 `make address` writes `~/.config/orca-kit/pairing-address`, which **wins over**
 `ORCA_PAIRING_ADDRESS`. The env var is a create-time default; the file is a
@@ -183,8 +222,40 @@ The phone app pairs from a **QR**, which only exists in mobile scope —
 The default scope has a web-client URL and no QR, which is why the web UI says
 scanning is unsupported.
 
-For a phone over the internet, see [MOBILE.md](MOBILE.md) — including why the
-tunnel client belongs on the host and not in the sandbox.
+### 5a. Desktop *and* phone on the same sandbox
+
+`make pair-all SANDBOX=<name>` does this in one command — after `make up`,
+which it also runs for you. It exists because the naive version — issue a link, hand it to both clients — fails on three counts,
+each measured rather than guessed:
+
+**They cannot share a port with the desktop Orca.** The desktop's own runtime
+listens on **6768** (`DEFAULT_WS_PORT`, `src/main/runtime/runtime-rpc.ts`), and
+it binds every interface as soon as it has offered a LAN or QR pairing. Advertise
+a sandbox on 6768 and the client reaches the *desktop* instead — the transport
+connects, `e2ee_ready` arrives, and it dies at authentication with a token the
+desktop's registry has never seen. `Authentication rejected` says nothing about
+ports, which is what makes this one expensive. Use 6769+.
+
+**They cannot share an endpoint.** The desktop runs on this host and cannot dial
+the host's own tailnet address — Orca reports `host-unreachable` and refuses the
+link. It needs `127.0.0.1:<port>`. The phone is off-host and needs the tailnet
+address. So the sandbox port is published **twice** and each client gets a link
+issued against its own address.
+
+**They cannot share a scope.** `--mobile-pairing` is a serve-time flag, so one
+link costs one runtime restart, and there is no CLI to mint an offer on a running
+runtime.
+
+What makes it safe to flip back and forth: a paired client stores the endpoint
+from its own link and keeps using it, `orca-serve` binds `0.0.0.0` whatever it
+advertises, and the device registry holds one entry per device with its own
+scope — `getOrCreatePendingDevice` only ever touches never-scanned entries of the
+scope being served. So neither flip disturbs a client that is already paired,
+and a link stays valid across the other client's flip.
+
+For a phone that is **not** on the tailnet, see [MOBILE.md](MOBILE.md) — a
+cloudflared tunnel on the host, and what Cloudflare Access does and does not
+solve.
 
 ## 6. Several projects in one sandbox
 
@@ -292,7 +363,8 @@ make state-list STATE_DIR=/home/you/orca-state
 ```
 
 On a **fresh** sandbox the kit runs `orca-state auto-restore` before the runtime
-starts, so a recreate comes back as it was. It is a no-op when a profile already
+starts, so a recreate comes back as it was — `make state-restore
+STATE_DIR=…` does the same by hand, for a sandbox the kit did not create. It is a no-op when a profile already
 exists — including one 8a just put there — so the two do not fight.
 
 Verified to survive (gate 4): the **E2EE keypair**, so an already-paired phone
@@ -388,13 +460,16 @@ command without running it, and `make help` lists every target.
 | --- | --- | --- |
 | `template` | `docker build -f template/Dockerfile .` | host |
 | `template-load` | `docker image save … \| sbx template load` | host |
-| `run` | `sbx run claude --name orca --template … --kit ./kit/ --publish 6768:6768 $(PROJECTS)` | host |
-| `up` | `tmux new-session -d -s orca 'sbx run --name orca'` | host |
+| `run` | `sbx run claude --name orca --template … --kit ./kit/ $(PROJECTS)` — no `--publish`; see §5a | host |
+| `up` | `tmux new-session -d -s orca 'sbx run --name orca'`, then `serve` | host |
+| `serve` | `sbx exec orca -- orca-serve` — the runtime only, not the box | host → sandbox |
+| `setup` | `scripts/setup-sandbox.sh` — adopt an existing sandbox, then `pair-all` | host |
+| `pair-all` | `scripts/pair-sandbox.sh` — publish twice, issue one link per client | host |
 | `attach` | `sbx run --name orca` (opens the agent TUI) | host |
 | `status` | `orca-serve status` + `orca-pair --status` | host → sandbox |
 | `stop` | `orca-serve stop`, `tmux kill-session`, then `sbx stop orca` | host |
 | `sync-scripts` | `sbx cp` the orca-* helpers into a sandbox built from an older kit | host |
-| `ports` | `sbx ports orca --publish [HOST_IP:]6768:6768/tcp` | host |
+| `ports` | `sbx ports orca --publish [HOST_IP:]6769:6768/tcp` (`HOST_PORT:ORCA_PORT`) | host |
 | `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
 | `address` | `sbx exec orca -- orca-pair --set $(ADDR)` | host → sandbox |
@@ -403,6 +478,7 @@ command without running it, and `make help` lists every target.
 | `sessions` | `sbx exec orca -- orca worktree ps` | host → sandbox |
 | `down` | `sbx exec orca -- orca-serve stop` | host → sandbox |
 | `state-save` | `sbx exec orca -- orca-state save $(STATE_DIR)` | host → sandbox |
+| `fanout` | `scripts/fanout.sh` — `make session`, once per name/prompt pair | host |
 | `profile-bind` | `sbx exec orca -- orca-profile bind --dir $(PROFILE_DIR)` | host → sandbox |
 | `upgrade` | `sbx exec orca -- orca-upgrade apply` | host → sandbox |
 | `doctor` | `sbx exec orca -- bash -s < scripts/doctor.sh` | host → sandbox |
@@ -439,8 +515,8 @@ sbx exec orca -- orca-profile status      # what is actually bound
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ORCA_PORT` | `6768` | port the runtime binds and the kit publishes |
-| `ORCA_PAIRING_ADDRESS` | `127.0.0.1:6768` | what clients dial. Does **not** change the bind address. `https://host` is normalised to `wss://host` |
+| `ORCA_PORT` | `6768` | port the runtime binds **inside** the sandbox. The host side is `HOST_PORT` |
+| `ORCA_PAIRING_ADDRESS` | `127.0.0.1:6769` | what clients dial. Does **not** change the bind address. `https://host` is normalised to `wss://host` |
 | `ORCA_PROJECTS` | *(empty)* | colon-separated absolute paths registered at every start |
 | `ORCA_PROFILE_DIR` | *(empty)* | host-mounted directory the live profile is bound to (§8a). Empty = profile stays in the sandbox |
 | `ORCA_STATE_DIR` | *(empty)* | host-mounted directory for profile snapshots (§8b). Empty = save/restore disabled |
@@ -462,9 +538,7 @@ Not declared in the spec, but read by the scripts if you set them:
 | `ORCA_LIBEXEC` | `/usr/local/libexec/orca` | where `install-orca.sh` lives |
 | `ORCA_CLONE_ROOT` | `~/projects` | where `orca-projects clone` puts repos |
 | `PREVIEW_PORT_BASE` | `3100` | first port `.orca/setup.sh` assigns to a worktree |
-| `PREVIEW_PORT_END` | `3119` | last one |
-| `CLOUDFLARED_PROTOCOL` | `http2` | in-sandbox tunnel transport |
-| `CLOUDFLARED_EDGE` | *(unset)* | pin a Cloudflare edge address when SRV lookup fails |
+| `PREVIEW_PORT_END` | `3119` | last one — `make preview-ports` must publish the same range |
 
 `ORCA_ROOT_PATH`, `ORCA_WORKSPACE_NAME`, `ORCA_WORKTREE_PATH` and
 `ORCA_TERMINAL_HANDLE` are exported **by Orca** into worktree hooks and managed
@@ -480,9 +554,10 @@ Override on the command line: `make run SANDBOX=orca2`.
 | `TEMPLATE` | `orca-sandbox-template:v1.4.187` | `template`, `run` |
 | `BASE` | `docker/sandbox-templates:claude-code` | `template`, `libs` |
 | `ORCA_VERSION` | `v1.4.187` | `template` |
-| `ORCA_PORT` | `6768` | `run`, `ports`, `tunnel` |
+| `ORCA_PORT` | `6768` | `ports`, `tunnel` — the port INSIDE the sandbox; never change it |
+| `HOST_PORT` | `6769` | `ports`, `tunnel` — the host side. Never 6768: that is the desktop app's own port |
 | `AGENT` | `claude` | `run` — must match the template's base variant |
-| `PREVIEW_PORT_BASE` / `_END` | `3100` / `3109` | `preview-ports` |
+| `PREVIEW_PORT_BASE` / `_END` | `3100` / `3119` | `preview-ports` — must match `orca/hooks/setup.sh` |
 | `N` | `4` | `bench` |
 | `PROJECTS` | — | `run` — quoted list of host paths |
 | `PATHS` | — | `projects` |

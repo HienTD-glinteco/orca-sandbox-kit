@@ -100,4 +100,6 @@ else
 fi
 echo
 echo "If the client cannot connect, the advertised address is not routed to the"
-echo "bound port. Publish it on the host:  sbx ports <sandbox> --publish 6768:6768"
+echo "bound port. Publish it on the host -- and NOT on 6768, which the Orca"
+echo "desktop app already owns:  sbx ports <sandbox> --publish 6769:6768"
+echo "Easier: 'make pair-all SANDBOX=<sandbox>' picks a free port and does both."
