@@ -1,5 +1,16 @@
 # Audit of the "Orca in an sbx sandbox" research
 
+> **Superseded.** This audit covers the topology this repo used to ship: Orca
+> running *inside* one shared sandbox with N worktrees. That topology is what
+> caused the incident described in [README.md](README.md) and
+> [GUIDE.md](GUIDE.md) §2 — running a few concurrent full test suites could
+> hang Orca badly enough to need a host `sbx` daemon restart. The repo now
+> ships a different architecture (Orca on the host, one sandbox per session,
+> reached over SSH) that avoids the problem structurally rather than by
+> tuning the shared VM. Kept below as a historical record of what was
+> verified and why, not as current guidance — `make verify` and the seven
+> gate scripts it refers to no longer exist.
+
 Source: a four-turn Claude conversation ending with *"Cấu hình tối ưu: 1 sandbox +
 orca serve + N worktree"*.
 

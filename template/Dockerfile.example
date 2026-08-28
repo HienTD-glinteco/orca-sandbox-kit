@@ -1,0 +1,36 @@
+# Starting point for baking a pool box's template (GUIDE.md §4). Unlike the
+# old kit, this does NOT install Orca -- Orca runs on the host now, never
+# inside a sandbox. All this needs to provide is: the coding agent CLI, and
+# your project's own dependencies, so a box boots ready instead of spending
+# its first few minutes on `pip install`/`npm ci`/apt.
+#
+# This is not built or referenced by the Makefile -- baking a template is a
+# manual, project-specific step:
+#
+#   docker build -t myorg/proto:latest -f template/Dockerfile.example .
+#   sbx create shell . --name proto --cpus 4 -m 8g -t myorg/proto:latest
+#   # ...finish provisioning by hand if you didn't put everything below...
+#   make template-save SANDBOX=proto IMAGE=myorg/proto:latest
+#
+# Or skip the Dockerfile entirely: provision a box by hand with `sbx create
+# shell`, install everything interactively, then `make template-save`. Either
+# path ends at the same `sbx template save`.
+ARG BASE_TEMPLATE=docker/sandbox-templates:base
+FROM ${BASE_TEMPLATE}
+
+USER root
+
+# --- the coding agent CLI ----------------------------------------------------
+# Whatever Orca will launch over SSH. Claude Code shown; swap for your agent.
+RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
+
+# --- your project's dependencies go here -------------------------------------
+# Examples, uncomment/adapt:
+#   RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+#         postgresql-client && rm -rf /var/lib/apt/lists/*
+#   COPY requirements.txt /tmp/
+#   RUN pip install --no-cache-dir -r /tmp/requirements.txt
+#   COPY package.json package-lock.json /tmp/
+#   RUN cd /tmp && npm ci
+
+USER agent

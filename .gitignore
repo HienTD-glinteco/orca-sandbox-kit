@@ -1,6 +1,5 @@
-# Build/pack artifacts.
-orca-template.tar
-orca-runtime-kit.zip
+# Nothing this repo generates needs ignoring right now -- pool boxes and
+# their clones live outside the repo (POOL_DIR, default ~/work).
 
-# Profile copies taken before an Orca downgrade.
-orca-profile-*.tgz
+# terminal tails / probe output -- may contain on-screen content
+diagnostics/

@@ -1,28 +1,29 @@
-# Copy this into the ROOT OF YOUR REPO (not the kit) and commit it.
+# OPTIONAL, EXPERIMENTAL -- not the primary path this repo documents.
 #
-# Orca reads orca.yaml from the primary checkout. Lifecycle hooks run per
-# worktree: `setup` right after a worktree is created, `archive` right before it
-# is destroyed.
+# The primary, documented flow is: provision a pool with `make pool-create`,
+# then pick a box from Orca's "Run on" picker per worktree (GUIDE.md §7).
+# Nothing in this file is required for that.
 #
-# Why the setup hook matters more here than on a normal host: every worktree in
-# this topology shares ONE network namespace, so N sessions running `npm run dev`
-# all fight for the same port. The hook hands each worktree its own.
-
-scripts:
-  # Runs in the new worktree's directory. Keep it fast -- worktree creation waits.
-  setup: |
-    bash .orca/setup.sh
-
-  # Runs immediately before the worktree is removed.
-  archive: |
-    bash .orca/archive.sh
-
-# Gitignored paths materialised into each new worktree from the primary checkout.
-# On Linux these are symlinks, so every worktree SHARES one node_modules --
-# correct only while branches agree on dependencies. Leave commented out if two
-# branches can have different package.json / lockfiles.
+# This file is for Orca's separate "Cloud VM" per-workspace environment
+# feature (Settings -> Experimental -> Cloud VM), where Orca itself calls
+# lifecycle scripts to create/suspend/resume/destroy an environment per
+# worktree instead of you pre-provisioning a pool. Docker Sandboxes (`sbx`) is
+# a valid provider for it.
 #
-# worktree:
-#   sharedDirectories:
-#     - node_modules
-#     - .venv
+# UNVERIFIED: the upstream source this repo is built from (a personal design
+# doc, not Orca's own docs) shows the four lifecycle scripts below but never
+# shows the actual `environmentRecipes` YAML shape -- flagged there as
+# "Experimental ... schema changes fast". Treat the keys below as a guess at
+# the right shape, not a confirmed one. Check https://www.onorca.dev/docs
+# for the current schema before relying on this, and prefer the pool flow
+# until you've verified it end to end.
+#
+# environmentRecipes:
+#   sbx-pool:
+#     create:  bash orca/hooks/create.sh
+#     suspend: bash orca/hooks/suspend.sh
+#     resume:  bash orca/hooks/resume.sh
+#     destroy: bash orca/hooks/destroy.sh
+#
+# Must live on the PRIMARY checkout's orca.yaml, not just a feature branch, or
+# Orca won't offer the recipe when creating a worktree.

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# sbx-up <name>.sbx -- lazy-wake a stopped sandbox before ssh dials it.
+#
+# Installed by scripts/install-ssh-hooks.sh and invoked by the `Match host
+# *.sbx exec` block it adds to ~/.ssh/config (see GUIDE.md §5). Idempotent and
+# safe to call concurrently -- Orca can open several SSH connections to the
+# same box at once.
+#
+# No lease file, no separate keepalive timer: `sbx exec`/an open SSH session
+# is itself real activity, and sbx's own idle timer already keeps a box up
+# for a while after that -- confirmed by hand (`sbx exec <name> echo x` boots
+# the box and it stays up on its own before stopping). This script's only job
+# is the wake-on-connect side; staying up is sbx's problem, not ours. See
+# GUIDE.md §6 for the one edge case that isn't confirmed either way.
+set -euo pipefail
+
+name="${1%.sbx}"
+
+exec 9>"/tmp/sbx-up-$name.lock"
+flock 9
+
+state() { sbx ls --json | jq -r --arg n "$name" '.sandboxes[] | select(.name==$n) | .status'; }
+
+s="$(state)"
+[ -z "$s" ] && { echo "sbx-up: sandbox $name does not exist" >&2; exit 1; }
+
+if [ "$s" != "running" ]; then
+  # A stale ControlMaster socket from the box's last (stopped) life makes the
+  # next connection HANG rather than fail -- clear it before waking the box.
+  # Deliberately NOT `ssh -O exit ...` here: that spawns a real ssh invocation
+  # against this same *.sbx host, which re-triggers the `Match ... exec
+  # sbx-up` hook in ~/.ssh/config, which blocks on the very `flock` this
+  # process is already holding -- a self-deadlock. Removing the socket file
+  # directly is safe: the box is confirmed stopped, so any master using it is
+  # already dead.
+  rm -f "$HOME"/.ssh/cm-*@"$1":* 2>/dev/null || true
+  # sbx has no `start`. `sbx exec <name> true` is synchronous and boots a
+  # stopped VM as a side effect -- this is the documented way to wake one.
+  sbx exec "$name" true >/dev/null 2>&1
+fi

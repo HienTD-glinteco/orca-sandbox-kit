@@ -1,557 +1,321 @@
 # Guide
 
-Setting up, running and configuring the sandbox. Every step here uses `make`;
-[§11](#11-what-make-actually-runs) shows the `sbx` command behind each one, and
-[§12](#12-configuration) lists everything you can configure.
-
-**Where commands run.** `sbx` is a **host** CLI — it is not installed inside the
-sandbox. So every `make` target that wraps `sbx` must be run **on your machine**,
-from this repo. `make verify` and `make bench` are the exceptions: they only need
-`docker`.
-
----
+Setup, everyday use, and every pitfall already hit running Orca on the host
+against a pool of `sbx` sandboxes. Quick start: [README.md](README.md).
 
 ## 1. Prerequisites
 
-| | |
-| --- | --- |
-| Docker Sandboxes (`sbx`) | on the host |
-| Docker | for `make template`, `make verify`, `make bench` |
-| `make`, `jq`, `python3` | the targets and gates use them |
+- `sbx` on the host, with SSH support (`sbx setup ssh`, `sbx create shell`,
+  `--cpus`/`-m`/`-t`). **This is young and the command surface has moved
+  before** — check `sbx version` and re-check the exact flags below against
+  it before following this guide literally.
+- Orca installed on the host (or a dedicated always-on machine — §7).
+- `jq` on the host (`bin/sbx-up` needs it to read `sbx ls --json`).
+- `git`, obviously — each box gets its own clone (§4).
 
-Check the kit is well-formed before anything else:
+## 2. The problem and root cause
 
-```bash
-make kit-validate
-```
+**Symptom:** running several sessions inside *one* shared sandbox; when a few
+of them ran a full test suite at once, Orca hung hard — no status, no stop,
+the host `sbx` daemon itself needed a restart.
 
-## 2. First-time setup
+**Root cause:**
 
-```bash
-make template          # build the image with Orca baked in (~5 min, once)
-make template-load     # hand it to the sandbox runtime (no registry needed)
-make policy            # allow the domains the kit needs
-make run PROJECTS="~/work/project-a ~/work/project-b ~/reference:ro"
-make pair              # the pairing URL for your Orca desktop / browser client
-```
+- `sbx create` defaults to **`--cpus 0` = every host core**, and `--memory`
+  defaults to 50% of host RAM (32 GiB cap).
+- At the memory limit, a process in the microVM is **OOM-killed outright — no
+  soft landing.**
+- Putting every session in one VM means they share **one cgroup and one
+  control channel.** A thrashing or OOM'd VM takes its guest agent down with
+  it — and Orca's control connection along with it.
 
-That is the whole setup. `make run` is a **create-time** command and runs
-**once** — see [§4](#4-create-once-attach-by-name).
+A sandbox-per-session setup doesn't die this way: each VM absorbs its own
+damage, and the control plane (wherever it lives) keeps a channel open.
 
-**Skip the template** if you would rather not build an image: `make
-run-notemplate` lets the kit install Orca when the sandbox is created. Costs
-~200 MB of download per sandbox instead of a one-off image build.
+> **Principle:** the control plane must not share a fate with the workload.
 
-**Verify it works** without creating anything, using plain docker:
-
-```bash
-make verify            # seven gates, ~18 min
-```
-
-## 3. Everyday use
-
-**The sandbox must be running, and `sbx` will stop it when nothing is using it.**
-A stopped sandbox publishes no ports, so a client dialling the pairing address
-gets `ERR_CONNECTION_REFUSED` — the URL is still well-formed, it just points at
-nothing.
-
-`sbx` 0.39.0 exposes no idle setting (`sbx daemon` has none, `sbx diagnose`
-reports none, there is no `sbx settings`). What was tried:
-
-| Attempt | Result |
-| --- | --- |
-| `sbx run --detached` | sandbox still stopped |
-| a background `sbx exec … sleep infinity` | sandbox still stopped |
-| an attached **agent** session (`sbx run`) | stays up |
-
-So `make up` runs a real agent session and parks it in a detached `tmux`, which
-keeps the sandbox alive without tying up a terminal:
+**30-second check if something hangs** — run on the host:
 
 ```bash
-make up                       # tmux new-session -d -s orca 'sbx run --name orca'
-tmux attach -t orca           # look at the agent when you want to
-make stop                     # runtime, then the tmux session, then the sandbox
+sbx ls
+sbx daemon status
 ```
 
-Without `tmux`, keep `make attach` open in a terminal — there is no headless
-answer in this version of `sbx`.
+- `sbx` answers, Orca doesn't → stuck in Orca/IPC, not this pool
+- `sbx` also hangs → the host itself is CPU/memory-starved — check `make
+  doctor`'s sizing section; it flags the exact misconfiguration (§9)
 
-```bash
-make attach                                   # reconnect + open the agent TUI
-make session NAME=fix-login                   # a worktree + an agent
-make session NAME=perf WORKTREE_AGENT=opencode
-make sessions                                 # what every agent is doing
-make logs                                     # tail the runtime log
-make doctor                                   # health check
-make status                                   # is the runtime up, and what does it advertise
-make down                                     # stop the runtime cleanly
-```
+## 3. Architecture
 
-`make session` accepts `PROMPT="..."` to hand the agent an opening instruction,
-and `WORKTREE_AGENT=none` to create the worktree without launching one.
-
-**Always `make down` before `sbx rm`.** Orca flushes its project registry,
-worktree metadata and terminal history on shutdown; `sbx rm` is a kill, and
-whatever has not been flushed is gone. A mounted profile does not save you from
-this — the first run of gate 5 failed for exactly this reason.
-
-A clean stop is slow: measured at **62 s** on a runtime that had been working,
-2–3 s on a freshly started one. `orca-serve stop` signals the main process,
-widens to its process group halfway through `ORCA_STOP_GRACE` (120 s), and only
-then escalates to SIGKILL. It **verifies** afterwards and exits non-zero if
-anything is still alive — so if `make down` fails, do not go on to `sbx rm`.
-
-`orca-serve status` reports the main pid and a process count. A healthy runtime
-is 7–9 processes: Electron runs a main process, two zygotes, a GPU process, a
-network service, a crashpad handler and Orca's own daemon. That is one runtime,
-not several.
-
-## 4. Create once, attach by name
-
-Every flag that matters is create-time: `--kit`, `--template`, the workspace list
-and `--publish` are baked in when the sandbox is created and cannot be changed
-later. `make run` sets `--name orca` for you, so afterwards the name is the whole
-command:
-
-```bash
-make run PROJECTS="~/work/a ~/work/b"    # once
-make attach                              # every time after that
-```
-
-Sandboxes persist after the agent exits, so this reconnects to the same box with
-its worktrees, Orca profile and pairing keys intact.
-
-Still changeable afterwards:
-
-| Change | Target |
-| --- | --- |
-| publish another port | `make ports`, `make preview-ports` |
-| register another project | `make projects PATHS="/path/a /path/b"` |
-| the advertised pairing address | `make address ADDR=192.168.1.50:6768` |
-| the Orca version | `make upgrade` |
-
-Not changeable: adding this kit to an existing sandbox. `sbx kit add` supports
-only `environment.variables`, `setup.install` and `permissions.network.allow`,
-and is rejected for kits with static files or `setup.startup` — this kit has
-both. Recreate instead.
-
-## 5. Reachability — the part that actually goes wrong
-
-```
-your client (Orca desktop / browser / phone)
-      |  dials whatever the pairing address advertises
-      v
-host machine
-      |  make ports        -> publishes 6768 on the host
-      v
-sandbox  ......... the boundary; Orca runs here, bound to 0.0.0.0:6768
-```
-
-The pairing address does **not** change what Orca binds. It is only the address
-written into the pairing offer. If it does not route to the published port, the
-offer still looks valid and simply never connects — so when pairing fails, check
-routing before you suspect Orca.
-
-```bash
-make ports                                   # pin 6768 so the address stays true
-make address ADDR=127.0.0.1:6768             # client on this machine
-make address ADDR=192.168.1.50:6768          # client on the LAN
-make ports HOST_IP=100.64.1.20               # tailscale: bind the tailnet IP,
-make address ADDR=100.64.1.20:6768           #   not loopback
-make address ADDR=https://orca.example.com   # behind a TLS proxy -> wss://
-make pair
-```
-
-`make address` writes `~/.config/orca-kit/pairing-address`, which **wins over**
-`ORCA_PAIRING_ADDRESS`. The env var is a create-time default; the file is a
-deliberate override. (It used to be the other way round, which made every
-`--set` a silent no-op whenever the kit's default was present.)
-
-Wildcards (`*`, `0.0.0.0`, `::`) are refused — by Orca, and by the script before
-it gets there. To skip this step entirely, set `ORCA_PAIRING_ADDRESS` before
-creating the sandbox.
-
-**The pairing URL is a credential.** It carries a device token and E2EE key
-material. Never paste it into chat, a ticket, a commit, or anywhere it lands in
-a log.
-
-Switching pairing scope restarts the runtime (up to two minutes); asking for the
-scope already in use does not, and `make pair` never does.
-
-The phone app pairs from a **QR**, which only exists in mobile scope —
-`make pair-mobile` restarts the runtime with `--mobile-pairing` and prints it.
-The default scope has a web-client URL and no QR, which is why the web UI says
-scanning is unsupported.
-
-For a phone over the internet, see [MOBILE.md](MOBILE.md) — including why the
-tunnel client belongs on the host and not in the sandbox.
-
-## 6. Several projects in one sandbox
-
-Mount them when you create the sandbox. The first path is the primary workspace;
-extras are always mounted directly and keep their **absolute host paths**:
-
-```bash
-make run PROJECTS="~/work/project-a ~/work/project-b ~/reference:ro"
-make projects PATHS="/home/you/work/project-a /home/you/work/project-b"
-make projects-list
-```
-
-Or set `ORCA_PROJECTS` to a colon-separated list and the kit registers them on
-every start. For a repo you have not mounted:
-
-```bash
-make clone URL=https://github.com/you/thing.git
-```
-
-Two things to know:
-
-- **`--clone` only covers the primary workspace.** Extras are direct mounts, so
-  in clone mode project A is isolated from your host tree and B is not. Mount B
-  read-only (`~/work/project-b:ro`) or clone it inside the sandbox.
-- `orca worktree create` resolves the project from the current directory, so
-  `cd` into the right one first.
-
-## 7. Several agents in one sandbox
-
-`claude`, `opencode` and `pi` are installed in the template. Pick one per
-worktree:
-
-```bash
-make session NAME=fix-login WORKTREE_AGENT=opencode
-```
-
-Orca finds an agent by its binary name on PATH, so adding another is just
-installing its CLI (`EXTRA_AGENT_PACKAGES` in `template/Dockerfile`) and allowing
-its API domain in `kit/spec.yaml`.
-
-**Each agent authenticates separately.** Installing gets you the binary, not a
-session — an unauthenticated agent starts and sits at its own login prompt:
-
-```bash
-sbx exec -it orca -- opencode auth login
-```
-
-Note Orca strips `--dangerously-skip-permissions` for agents that never had it
-(opencode among them), so those launch in their normal permission mode rather
-than full-auto.
-
-## 8. Surviving a recreate
-
-`sbx rm` deletes everything inside the sandbox — upstream is blunt: *"When you
-remove a sandbox, everything inside is deleted."* Only host workspace files
-survive. So by default a recreate costs you the Orca profile: paired devices,
-project list, worktree metadata, terminal history, the port ledger.
-
-Both routes below put that state on a **host-mounted** directory. Mount it at
-create time, exactly like a project:
-
-```bash
-make run PROJECTS="~/work/project-a ~/orca-profile"
-```
-
-### 8a. Mount the profile (preferred)
-
-Keep the live profile on the mount: nothing to snapshot, nothing to restore, and
-nothing to forget to run.
-
-```bash
-# set ORCA_PROFILE_DIR=/home/you/orca-profile
-make profile-bind PROFILE_DIR=/home/you/orca-profile
-make profile-status
-```
-
-The kit runs `orca-profile auto` as its **first** startup command, before the
-runtime opens the profile, and it is idempotent — a restart prints
-`already bound` and changes nothing.
-
-Verified (gate 5): sandbox A binds, pairs and registers a project; A is
-**destroyed**; a fresh sandbox B mounts the same directory and comes up with a
-byte-identical E2EE public key and the same project list, with no restore step.
-
-Two things to get right:
-
-- **Ownership.** The mount arrives owned by your host user; the sandbox runs as
-  `agent`, uid 1000. If your host uid is not 1000, chown it on the host — it
-  otherwise surfaces as a confusing Chromium crash, not a permission error.
-  `orca-profile` checks and says so.
-- **Where the host directory lives.** Orca creates a unix socket inside its
-  profile. That works on a Linux bind mount (verified), but host file sharing on
-  macOS/Windows does not always support unix sockets. There, use 8b.
-
-`WITH_CREDS=1` puts agent credentials on the mount too, so a recreated sandbox
-needs no re-authenticating. That is live API credentials on your host disk;
-`sbx secret set` is the better answer for tokens.
-
-### 8b. Snapshot the profile (fallback)
-
-```bash
-# set ORCA_STATE_DIR=/home/you/orca-state
-make state-save STATE_DIR=/home/you/orca-state
-make state-list STATE_DIR=/home/you/orca-state
-```
-
-On a **fresh** sandbox the kit runs `orca-state auto-restore` before the runtime
-starts, so a recreate comes back as it was. It is a no-op when a profile already
-exists — including one 8a just put there — so the two do not fight.
-
-Verified to survive (gate 4): the **E2EE keypair**, so an already-paired phone
-reconnects without re-pairing; the paired-device registry; the project list; the
-port ledger. `runtimeId` is minted per process and changes on every start —
-restored or not — so never use it as a health signal.
-
-Not in a snapshot by default: the worktrees. `WITH_WORKTREES=1` includes them,
-but a worktree is reproducible from its branch, and the branch is the thing worth
-pushing before you remove a sandbox.
-
-A snapshot includes agent credentials unless `ORCA_STATE_SKIP_CREDS=1`. It is
-`chmod 600`, but it is still secrets at rest on your host.
-
-**Direction of travel**, for both routes: moving state into a **newer** Orca is
-fine — new builds migrate old state on load. Into an **older** one is not: a
-newer build rewrites `orca-data.json` and the older build can silently drop
-fields. `orca-state` records the version next to each snapshot and warns;
-`orca-upgrade` refuses a downgrade without `--force`.
-
-## 9. Upgrading Orca
-
-Orca's built-in updater only runs in the desktop GUI, so a headless runtime never
-updates itself.
-
-```bash
-make upgrade-check              # exit 10 when a newer release exists
-make upgrade                    # download, verify, swap, restart
-make upgrade TO=v1.4.185        # pin a tag
-make upgrade-watch APPLY=1      # daily check in the background
-sbx exec orca -- orca-upgrade rollback
-```
-
-Verified: **v1.4.185 → v1.4.187** in a live sandbox — tag and asset digest
-resolved from the GitHub release API, sha256 checked, previous build kept for
-rollback, runtime stopped and restarted.
-
-What it deliberately refuses:
-
-- **Live terminals.** Replacing the binary stops every agent terminal in the
-  sandbox, so `apply` refuses while any worktree has one unless you pass
-  `--force`. The daily watcher only *reports* by default; even with
-  `ORCA_UPGRADE_APPLY=1` it declines rather than kill an agent at 3am, and the
-  refusal lands in `~/.local/state/orca/upgrade.log`.
-- **Downgrades**, unless forced — see the schema note in §8b.
-
-Two caveats. The digest and the bytes both come from the GitHub API, so it
-catches a corrupted download, **not** a compromised publisher; pass
-`--sha256 <hex>` to pin a value you obtained independently. And the upgrade
-changes *this sandbox only* — it prints the `ORCA_VERSION`/`ORCA_SHA256` pair to
-paste into `template/Dockerfile` and `install-orca.sh`, then rebuild with
-`make template template-load`.
-
-Rollback keeps the previous build under `/opt/orca/squashfs-root.prev` (~600 MB);
-`ORCA_UPGRADE_KEEP_PREVIOUS=0` if you would rather have the disk.
-
-## 10. Per-worktree dev servers
-
-Every worktree shares the sandbox's network namespace, so N dev servers want the
-same port. Copy the hooks into **your repo** (not this kit) and commit them:
-
-```bash
-cp orca/orca.yaml   /path/to/repo/orca.yaml
-mkdir -p            /path/to/repo/.orca
-cp orca/hooks/*.sh  /path/to/repo/.orca/
-```
-
-`setup.sh` hashes the workspace name for a stable starting port, probes for a
-free one, records the reservation keyed by *project and* worktree name, and
-writes `PORT=` into the worktree's `.env` — appending the key when it is missing,
-which a bare `sed -i 's/^PORT=.*/'` silently fails to do. `archive.sh` releases
-it.
-
-To reach those servers from the host:
-
-```bash
-make preview-ports                                        # 3100..3109
-make preview-ports PREVIEW_PORT_BASE=3100 PREVIEW_PORT_END=3103
-make preview-ports-off
-```
-
-Keep the range small: each published port costs a userland proxy process and one
-`sbx ports` call. Narrow it on **both** sides — the target and the hook read the
-same two variable names, so publishing a different range than the hook assigns
-from is the mistake this invites.
-
-## 11. What `make` actually runs
-
-The Makefile is a thin wrapper. Nothing is hidden — `make -n <target>` prints the
-command without running it, and `make help` lists every target.
-
-| Target | Runs | Where |
+| Layer | Runs where | If it dies |
 | --- | --- | --- |
-| `template` | `docker build -f template/Dockerfile .` | host |
-| `template-load` | `docker image save … \| sbx template load` | host |
-| `run` | `sbx run claude --name orca --template … --kit ./kit/ --publish 6768:6768 $(PROJECTS)` | host |
-| `up` | `tmux new-session -d -s orca 'sbx run --name orca'` | host |
-| `attach` | `sbx run --name orca` (opens the agent TUI) | host |
-| `status` | `orca-serve status` + `orca-pair --status` | host → sandbox |
-| `stop` | `orca-serve stop`, `tmux kill-session`, then `sbx stop orca` | host |
-| `sync-scripts` | `sbx cp` the orca-* helpers into a sandbox built from an older kit | host |
-| `ports` | `sbx ports orca --publish [HOST_IP:]6768:6768/tcp` | host |
-| `preview-ports` | `sbx ports orca --publish $p:$p/tcp`, once per port | host |
-| `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
-| `address` | `sbx exec orca -- orca-pair --set $(ADDR)` | host → sandbox |
-| `projects` | `sbx exec orca -- orca-projects add $(PATHS)` | host → sandbox |
-| `session` | `sbx exec orca -- orca worktree create --name … --agent …` | host → sandbox |
-| `sessions` | `sbx exec orca -- orca worktree ps` | host → sandbox |
-| `down` | `sbx exec orca -- orca-serve stop` | host → sandbox |
-| `state-save` | `sbx exec orca -- orca-state save $(STATE_DIR)` | host → sandbox |
-| `profile-bind` | `sbx exec orca -- orca-profile bind --dir $(PROFILE_DIR)` | host → sandbox |
-| `upgrade` | `sbx exec orca -- orca-upgrade apply` | host → sandbox |
-| `doctor` | `sbx exec orca -- bash -s < scripts/doctor.sh` | host → sandbox |
-| `tunnel` | `scripts/host-tunnel.sh` — cloudflared on the **host** | host |
-| `verify` | `scripts/gate-0*.sh` — plain docker, no sbx | anywhere |
-| `bench` | `scripts/bench-topology.sh` — plain docker, no sbx | anywhere |
+| Control plane (Orca) | Host, or `orca serve` on an always-on machine | Never, because nothing test-related runs here |
+| Provisioner (`sandboxd`) | Host | Creates/starts/stops sandboxes |
+| Workload (1 sandbox per session) | Its own microVM, capped CPU/RAM | That box dies; the rest live |
 
-Two rules follow from the table:
+**Never put Orca inside a sandbox.** Doing so recreates exactly the problem
+in §2.
 
-- Targets in the `sbx exec` rows just call a script that already lives in the
-  sandbox. You can always run them directly:
-  `sbx exec orca -- orca-projects list`.
-- `verify` and `bench` never touch `sbx`, so they work on any machine with
-  docker — including CI.
+Running `orca serve --pairing-address <tailscale-ip>` on an always-on machine
+(a Mac mini, a VPS, an old laptop) and pairing your laptop and phone to it
+over Tailscale isolates the control plane completely, and gets you
+phone-from-anywhere access as a side effect — no sandbox-side tunnel
+workaround needed, because Orca is a normal host process now.
 
-## 12. Configuration
-
-### 12a. Sandbox environment variables
-
-Declared in `kit/spec.yaml` under `environment.variables`. Set them there before
-creating the sandbox, or pass `-e NAME=value` to `sbx run` (sbx 0.39.0+). They
-are read by the kit's scripts inside the sandbox.
-
-**`sbx exec` does not inherit them.** They apply to the agent session and to the
-kit's startup commands, so a command you run with `sbx exec` — which is most
-`make` targets — sees them unset. That is why `make doctor` reports
-`ORCA_STATE_DIR` missing even when you set it at create time; the checks read
-the filesystem instead. To see the real values:
+## 4. First-time setup
 
 ```bash
-sbx exec -it orca -- printenv ORCA_STATE_DIR ORCA_PROFILE_DIR
-sbx exec orca -- orca-profile status      # what is actually bound
+make secrets                                # once: push ANTHROPIC_API_KEY
+make pool-create REPO=~/work/myproject      # clone + provision the pool
 ```
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `ORCA_PORT` | `6768` | port the runtime binds and the kit publishes |
-| `ORCA_PAIRING_ADDRESS` | `127.0.0.1:6768` | what clients dial. Does **not** change the bind address. `https://host` is normalised to `wss://host` |
-| `ORCA_PROJECTS` | *(empty)* | colon-separated absolute paths registered at every start |
-| `ORCA_PROFILE_DIR` | *(empty)* | host-mounted directory the live profile is bound to (§8a). Empty = profile stays in the sandbox |
-| `ORCA_STATE_DIR` | *(empty)* | host-mounted directory for profile snapshots (§8b). Empty = save/restore disabled |
-| `ORCA_UPGRADE_WATCH` | `0` | `1` starts the daily release check |
-| `ORCA_UPGRADE_APPLY` | *(empty)* | with the watcher on, `1` installs instead of only reporting |
-| `ORCA_PREFIX` | `/opt/orca` | where the runtime is installed |
-| `LIBGL_ALWAYS_SOFTWARE` | `1` | no GPU in a sandbox; suppresses DRI warnings |
+`make secrets` runs `sbx secret set ANTHROPIC_API_KEY` into the **global**
+secret store every box inherits. Skip it and every new box hits Claude Code's
+own OAuth login flow instead.
 
-Not declared in the spec, but read by the scripts if you set them:
+`make pool-create` (Makefile §11) loops `BOXES`, and for each one:
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `ORCA_STOP_GRACE` | `120` | seconds to wait for a clean shutdown before SIGKILL |
-| `ORCA_PROFILE_WITH_CREDS` | `0` | `1` binds agent credentials to the profile mount too |
-| `ORCA_STATE_SKIP_CREDS` | `0` | `1` leaves agent credentials out of snapshots |
-| `ORCA_UPGRADE_INTERVAL` | `86400` | seconds between watcher checks |
-| `ORCA_UPGRADE_KEEP_PREVIOUS` | `1` | `0` skips the ~600 MB rollback copy |
-| `ORCA_REPO` | `stablyai/orca` | release repo the upgrader queries |
-| `ORCA_LIBEXEC` | `/usr/local/libexec/orca` | where `install-orca.sh` lives |
-| `ORCA_CLONE_ROOT` | `~/projects` | where `orca-projects clone` puts repos |
-| `PREVIEW_PORT_BASE` | `3100` | first port `.orca/setup.sh` assigns to a worktree |
-| `PREVIEW_PORT_END` | `3119` | last one |
-| `CLOUDFLARED_PROTOCOL` | `http2` | in-sandbox tunnel transport |
-| `CLOUDFLARED_EDGE` | *(unset)* | pin a Cloudflare edge address when SRV lookup fails |
+1. Clones `REPO` into its own directory under `POOL_DIR` (`~/work/<name>` by
+   default). **Never point two boxes at the same host directory** — concurrent
+   `git worktree add` calls from different boxes write into a shared `.git`
+   and corrupt it, unpredictably and hard to debug.
+2. `sbx create shell <clone> --name <name> --cpus $(CPUS) -m $(MEMORY)
+   [-t $(BOX_TEMPLATE)]` — the `shell` agent variant, not `claude`: Orca
+   launches the agent itself over SSH inside the worktree, so there's no need
+   for `sbx`'s own agent entrypoint, and a shell sandbox boots headless more
+   reliably.
+3. `sbx stop <name>` — left stopped; the SSH lazy-wake hook (§5) boots it on
+   first connection.
 
-`ORCA_ROOT_PATH`, `ORCA_WORKSPACE_NAME`, `ORCA_WORKTREE_PATH` and
-`ORCA_TERMINAL_HANDLE` are exported **by Orca** into worktree hooks and managed
-terminals. Read them; do not set them.
+**Cap CPU/memory explicitly, every time — this is the fix.** Total cap across
+all boxes needs headroom left for the host and Orca: 3 boxes × 4 vCPUs on a
+16-core host is fine; boxes summing to the host's full core count is the
+exact misconfiguration that caused the original incident. `make doctor`
+checks this for you (§9).
 
-### 12b. Make variables
-
-Override on the command line: `make run SANDBOX=orca2`.
-
-| Variable | Default | Used by |
-| --- | --- | --- |
-| `SANDBOX` | `orca` | every `sbx` target |
-| `TEMPLATE` | `orca-sandbox-template:v1.4.187` | `template`, `run` |
-| `BASE` | `docker/sandbox-templates:claude-code` | `template`, `libs` |
-| `ORCA_VERSION` | `v1.4.187` | `template` |
-| `ORCA_PORT` | `6768` | `run`, `ports`, `tunnel` |
-| `AGENT` | `claude` | `run` — must match the template's base variant |
-| `PREVIEW_PORT_BASE` / `_END` | `3100` / `3109` | `preview-ports` |
-| `N` | `4` | `bench` |
-| `PROJECTS` | — | `run` — quoted list of host paths |
-| `PATHS` | — | `projects` |
-| `NAME`, `PROMPT`, `WORKTREE_AGENT` | — | `session` |
-| `ADDR` | — | `address` |
-| `URL` | — | `clone`, `tunnel` |
-| `STATE_DIR`, `WITH_WORKTREES` | — | `state-*` |
-| `PROFILE_DIR`, `WITH_CREDS` | — | `profile-bind` |
-| `TO`, `APPLY` | — | `upgrade`, `upgrade-watch` |
-| `REF` | — | `kit-push` |
-| `REPO` | — | `template-push` |
-
-### 12c. Network policy
-
-The kit declares what it needs in `permissions.network`. One ordering rule
-matters: **when organization governance is active, kit `allow` rules are ignored**
-— only org allow rules grant access. Kit `deny` rules always apply. On a governed
-setup you also need the host-side allow, which is what `make policy` does.
-
-| Domain | Needed for | If blocked |
-| --- | --- | --- |
-| `github.com`, `objects.githubusercontent.com` | Orca release download | kit-only install fails; a template already has it |
-| `registry.npmjs.org` | `orca skills install`, npx | skills unavailable |
-| `api.anthropic.com` | the agents Orca launches | agents cannot run |
-| `us.i.posthog.com` | Orca telemetry | **nothing** — the kit denies it on purpose |
-
-`sbx policy log` names the rule that refused a request.
-
-One trap: release assets must be fetched with **GET**. A `curl -I` against the
-redirected asset URL returns 401 through the credential-injecting proxy and looks
-exactly like a firewall block. The installer only ever does GET.
-
-### 12d. Credentials
-
-Never bake secrets into the template — `sbx template save` captures the whole
-filesystem, secrets included, and ships them to anyone you hand the image to. Use
-the secret store; the host proxy injects at request time and the value never
-enters the VM.
+**Bake a template if boxes need real setup.** If every box has to `pip
+install -r requirements.txt`, start Postgres, or build `node_modules` before
+it's useful, that's minutes added to every box's first boot. Provision one
+box by hand (or from `template/Dockerfile.example`), then:
 
 ```bash
-sbx secret set github --sandbox orca -t "$(gh auth token)"
-gh auth token | sbx secret set --registry ghcr.io --password-stdin
+make template-save SANDBOX=proto IMAGE=myorg/proto:latest
 ```
 
-## 13. Troubleshooting
+and pass `BOX_TEMPLATE=myorg/proto:latest` to `make pool-create` from then on.
+
+## 5. SSH
+
+`make pool-create` ends by calling `make ssh-setup`, which does two things:
+
+```bash
+sbx setup ssh
+./scripts/install-ssh-hooks.sh
+```
+
+`sbx setup ssh` writes and **owns** a `Host *.sbx` block in `~/.ssh/config` —
+from then on every sandbox is `ssh <name>.sbx`, no port, no private key (that
+block sets `IdentityFile /dev/null`), authenticated through the local
+`sandboxd` socket plus your Docker login.
+
+`sbx setup ssh` only makes *existing* sandboxes reachable — it says nothing
+about *stopped* ones, because `sbx` has no concept of "wake on connect." So
+`scripts/install-ssh-hooks.sh` adds a second block, **above** the one `sbx`
+manages (ssh_config is first-match-wins), that runs `bin/sbx-up` before every
+connection to `*.sbx`:
+
+```sshconfig
+Match host *.sbx exec "~/bin/sbx-up %h"
+    ConnectTimeout 90
+    # OFF on purpose -- see §9. sbx silently drops an exec channel carrying
+    # stdin payload unless it is the first channel on the connection, so a
+    # shared master breaks `tar | ssh <box>.sbx ...`.
+    ControlMaster no
+    ServerAliveInterval 60
+```
+
+It also installs `~/bin/orca-ssh-no-mux` (from `scripts/ssh-no-mux.sh`), the
+shim Orca needs for the same bug — Orca sets `ControlMaster=auto` in its own
+argv, which beats anything in this file, so the config block above cannot
+protect it (§9 has the details and the one-line launch command).
+
+`bin/sbx-up` is idempotent and safe under concurrent connections (flocked):
+if the box isn't `running`, it clears any stale `ControlMaster` socket from
+the box's last (stopped) life — a stale socket makes the *next* connection
+**hang**, not fail, which is a much worse failure mode — then runs `sbx exec
+<name> true`, which is the only documented way to boot a stopped sandbox
+(`sbx` has no `start`; `exec` boots the VM as a side effect and blocks until
+it's up).
+
+The stale socket is cleared with `rm -f` on the socket file directly, **not**
+`ssh -O exit ...`. That distinction matters: `ssh -O exit` against a `*.sbx`
+host is itself an ssh invocation, so run *from inside* `bin/sbx-up` it would
+re-trigger this very `Match ... exec` hook — a second `sbx-up` process
+blocking on the `flock` the first one is still holding, i.e. a self-deadlock
+(hit in practice: every `ssh <stopped-box>.sbx` call hung until this was
+fixed). Deleting the file is safe here specifically because `bin/sbx-up` only
+takes this branch when it has already confirmed the box is stopped, so
+whatever master was using that socket is already dead.
+
+The install script is idempotent and marker-delimited, so re-running
+`make ssh-setup` after a newer `sbx` rewrites its own block leaves your hook
+alone. It prints the relevant section of `~/.ssh/config` back at you —
+**check it by hand once**, since `sbx`'s own block shape has changed before
+and the install script can only pattern-match what it's seen.
+
+## 6. Idle handling
+
+No separate keepalive process. Confirmed by hand, two results together:
+
+- `sbx exec <name> sleep 120` keeps the box **running for the full 120s** —
+  a live process is enough on its own, even though `sleep` produces zero
+  output the whole time. Liveness tracking is process/connection-based, not
+  "has there been recent output."
+- Only once a `sbx exec`/connection genuinely ends does the countdown start:
+  roughly **30 seconds** of nothing running before `sbx` stops the box.
+
+Put together: a real test/build command — `npm install` waiting on the
+network, a quiet compile step, a DB migration — is safe for its whole
+duration, silent stretches included, because the process is still running,
+which is exactly what keeps the box up. The ~30s reaper only ever fires
+*after* everything genuinely finishes and the connection closes, which is
+the behavior you want. Orca's actual connection to a box for a session
+naturally keeps a live session open the whole time it's doing anything, on
+top of that. (An earlier version of this section credited the `ControlPersist
+12h` that used to sit in the §5 block; multiplexing is off now — see §9 —
+so nothing is holding a master open between commands any more.)
+
+**Working assumption, not independently re-tested:** an open Orca SSH
+connection to a box counts as an active session on its own, the same way the
+running `sleep` process did above — this is also what the design doc this
+repo is built from claims outright (`sbx` treats any open SSH connection as
+an active session). If a box disappears out from under an agent despite
+Orca still holding a live connection to it, that assumption is the first
+thing to suspect, and the fix is a lightweight keepalive re-touching that
+box on a timer — this repo shipped one earlier (`bin/sbx-keepalive` +
+`scripts/install-keepalive-timer.sh`, since removed for being unneeded) and
+it's a small, mechanical thing to bring back if this assumption turns out to
+be wrong.
+
+> **Don't disable auto-stop outright.** It's the reaper that keeps the
+> pool's CPU/RAM budget from creeping up — the thing that caused the
+> original incident in the first place (§2). Nothing above needs it
+> disabled: a genuinely idle box (no process, no connection) is supposed to
+> stop.
+
+**If a box dies despite recent activity:** on **Docker Desktop**, its own
+"Resource Saver" stops idle VMs on a ~25–35 minute schedule, independent of
+`sbx`'s idle logic entirely. Turn `useResourceSaver` off before debugging
+anything else. There's no confirmed `sbx settings` knob for idle timeout as
+of this writing — check `sbx settings ls` yourself; it may have been added.
+
+## 7. Wiring Orca
+
+1. **Settings → SSH** → add `box1.sbx`, `box2.sbx`, … → **Test** each one.
+   Test is what actually exercises the lazy-wake hook end to end — the best
+   single check that the whole chain works.
+2. Create a worktree → pick a box in the **Run on** picker.
+3. If a box shows as *setup-needed*, use **Set project location** in the
+   create form to point it at `~/work/<name>` (§4) directly.
+4. **Verify Orca sees `claude` on the remote box**, not just `codex`/
+   `opencode` — there are reports of Orca's remote-agent picker missing
+   `claude` on some SSH hosts. Check early: `ssh <name>.sbx which claude`. If
+   it's missing, make sure it's on PATH in whatever you baked into the box
+   (§4).
+
+Disconnecting does **not** kill a running agent — Orca reconnects and
+re-attaches on its own.
+
+If Orca itself runs on a separate always-on machine rather than your laptop
+(§3), pair your laptop and phone to it the normal Orca way — its own pairing
+URL is the access control, treat it like a password, never paste it into a
+commit or a chat.
+
+## 8. Cutting load at the source
+
+A capped box only limits the *damage* a heavy run does. To avoid the pain
+rather than just contain it, don't run a full suite in an interactive
+session at all:
+
+- Have the agent run **targeted** tests: `pytest path::test`, `--last-failed`
+  — not the whole suite.
+- Push full-suite runs to CI, or to one dedicated "test runner" box. Orca
+  integrates with CI + notifications, so results still show up on your phone.
+- Serialize test runs inside a box so two suites never overlap:
+  ```bash
+  flock /tmp/suite.lock pytest ...
+  ```
+  and put "agent runs tests only through `make test`" in the project's
+  `CLAUDE.md`.
+- Speed the suite up: `--reuse-db`, `--no-migrations`, `-n 2` — **not**
+  `-n auto`, which sees the box's entire vCPU count and defeats the cap.
+- Deprioritize test runs so the guest agent always has a slot to answer:
+  `nice -n 19 ionice -c3 pytest ...`
+- Throttle instead of hard-kill on memory pressure:
+  ```bash
+  systemd-run --scope -p MemoryHigh=4G -p CPUQuota=200% pytest ...
+  ```
+  `MemoryHigh` backs off allocations rather than OOM-killing the process.
+
+## 9. Troubleshooting
 
 ```bash
 make doctor
-make logs
 ```
 
-| Symptom | Cause |
+| Symptom | Cause / fix |
 | --- | --- |
-| `Missing X server or $DISPLAY` in the log, only after a restart | a stale `/tmp/.X<n>-lock` outlived its Xvfb. Fixed in `orca-serve`; on an older kit, `sbx exec orca -- rm -f /tmp/.X99-lock` then `orca-serve` |
-| `make down` exits 1 with no output | fixed: `runtime_pids` ended in a `grep` that exits 1 when nothing matches, and `set -e` killed the script before it could say "not running" |
-| `doctor` says `ORCA_STATE_DIR unset` when you set it | `sbx exec` does not inherit the kit environment (§12a). Check with `orca-profile status`, not the variable |
-| pairing code still says `127.0.0.1` after setting a tunnel address | the runtime is advertising the old address — `orca-pair --status` shows the truth. Fixed; on an older kit the env default was beating the file |
-| `ERR_CONNECTION_REFUSED` on the pairing address | the sandbox is stopped — `sbx ls`, then `make up`. Nothing is published while it is down |
-| the sandbox stops on its own after a few minutes | `sbx` reaps it when no agent session is attached; the headless runtime is not one. `make up` (tmux) or keep `make attach` open |
-| `no orca_server_ready block` **and no log at all** | a blocking startup command failed, so `orca-serve` never ran. `sbx` stops the chain at the first failure. Start it by hand with `sbx exec orca -- orca-serve`, then `make verify` to find which one |
-| runtime exits `3` | another process owns the profile. `orca-serve` guards against this; find the owner with `pgrep -af orca-ide` |
-| `orca-serve` says "already running" but nothing is | a **zombie** pid — fixed, but if you see it on an old kit, `rm ~/.local/state/orca/serve.pid` |
-| `Permission denied` launching AppRun | `squashfs-root` left at 0700 by `--appimage-extract`; the installer fixes it with `go+rX` |
-| pairing offer never connects | the advertised address does not route to the published port (§5) |
-| `pairing.available: false` | read `.pairing.reason`: `disabled_by_operator`, `websocket_unavailable`, `device_registry_unavailable`, `e2ee_key_unavailable`, `invalid_advertised_endpoint` |
-| two worktrees fight over a port | the hooks are not in your repo (§10), or the published range does not match `PREVIEW_PORT_*` |
-| GPU / DRI warnings | expected; `LIBGL_ALWAYS_SOFTWARE=1` is already set |
-| `getaddrinfo ENOTFOUND us.i.posthog.com` | expected; telemetry is denied on purpose |
+| Orca hangs, `sbx ls`/`sbx daemon status` also hang | the host itself is CPU-starved — check `make doctor`'s sizing line: total `CPUS × box count` must stay under the host's core count (§2, §4) |
+| Orca stuck "connecting" forever to one box | historically a stale `ControlMaster` socket; `bin/sbx-up` clears those automatically on the box's next wake (§5), and since §9's relay bug forced `ControlMaster no` into the kit's config block there is usually no master left to go stale. If you re-enabled multiplexing yourself and it hangs, `rm -f ~/.ssh/cm-*@<name>.sbx:*` by hand, then retry |
+| `ssh <name>.sbx` hangs instead of erroring | same stale-socket cause as above |
+| a box stops mid-session despite Orca holding a live connection to it | the "open connection = active session" assumption in §6 didn't hold — bring back a keepalive (§6 says how); on Docker Desktop, check Resource Saver first |
+| new box has no `claude` in Orca's agent picker | verify with `ssh <name>.sbx which claude`; if missing, it's not on PATH in what you baked into the box (§4, §7) |
+| two boxes' git history is corrupted / weird conflicts | they were pointed at the same host directory — each box needs its own clone (§4) |
+| `sbx exec <name> true` doesn't seem to start anything | `sbx` has no `start` command; `exec ... true` booting the VM as a side effect *is* the documented mechanism (§5) |
+| Orca's SSH "Connect" fails deploying its relay — `Error invoking remote method 'ssh:connect': Error: system ssh relay upload failed (exit 255): Connecting to sandbox "<name>"…` | **CONFIRMED root cause, not "box busy" (an earlier guess in this row, disproved):** an exec channel that carries payload over stdin (e.g. `tar -xzf -`) silently dies — no `exit-status`, no data transferred — whenever it is **not the first channel on a `ControlMaster` connection**. The first channel on a *fresh* master handles a large payload fine; any channel after it that reuses the same master hangs, even a lone second channel. Reproduced with plain `ssh` — nothing Orca- or kit-specific:<br>`ssh -MNf -S /tmp/cm -o ControlPersist=300 <name>.sbx`<br>`ssh -S /tmp/cm <name>.sbx 'echo one'`   # channel 1, fine<br>`tar -czf - -C /some/dir . \| ssh -v -S /tmp/cm <name>.sbx 'tar -xzf - -C /tmp/x'`   # channel 2, hangs<br>Orca's relay-deploy always uploads as the 2nd+ channel of one multiplexed connection (stage-cleanup → stage-claim → upload) and always hits this — nothing on the Orca or kit side can avoid it, since Orca sets `-o ControlMaster=auto` on its own command line (highest precedence, overrides anything in `~/.ssh/config`). This is a bug in `sbx`'s SSH multiplexing/proxy layer; file it upstream with the repro above. **Workaround that unblocks you now:** run Orca with `ORCA_SYSTEM_SSH_PATH=$(pwd)/scripts/ssh-no-mux.sh`, which prepends `-o ControlMaster=no -o ControlPath=none` so every command gets a fresh connection and is therefore always channel 1. Prepending is what makes it stick: ssh keeps the *first* value it obtains for a parameter and reads command-line options before any config file, so the wrapper's value beats the `ControlMaster=auto` Orca passes in its own argv (`ssh -G` with Orca's real argv confirms: `controlmaster false`, no `controlpath`, Orca's other options untouched). Costs one handshake per command; a restart of the laptop does **not** help, since nothing here is stale state. `make ssh-setup` installs the shim to `~/bin/orca-ssh-no-mux`, so make it permanent by exporting the **absolute** path once — `echo 'export ORCA_SYSTEM_SSH_PATH="$HOME/bin/orca-ssh-no-mux"' >> ~/.zshrc` — rather than passing the in-repo relative path, which silently stops applying the moment Orca is launched from another directory. A shell rc only reaches Orca when it is started from a terminal: if you launch it from the desktop/app menu, put the same variable in that `.desktop` entry's `Exec=` line (`Exec=env ORCA_SYSTEM_SSH_PATH=%h/bin/orca-ssh-no-mux /path/to/orca.AppImage`) instead. `make doctor` checks both the shim and the variable. `ORCA_SYSTEM_SSH_PATH=$(pwd)/scripts/ssh-trace.sh ~/Applications/orca-*.AppImage` (reads `/tmp/ssh-wrapper.log` after) is how this was traced — reuse it if the symptom looks different next time |
+| first `Connect` to a box is slow (uploads a relay bundle, then `npm install` compiles native deps like `node-pty`) | expected, one-time per box — check the log line `Already installed at <version>: true` on the *next* connect; once true, Orca just probes/reconnects to the already-running relay socket, which is fast |
+| Orca's `ssh:connect` fails with `exit 255` and the message names a **missing file** — e.g. `zsh:1: no such file or directory: /home/dev/bin/sbx-up` | the lazy-wake helper was deleted from `~/bin` (the repo's `bin/sbx-up` is only the source copy). Re-run `make ssh-setup`, which reinstalls it. `make doctor` checks for it |
+| Orca fails instantly with `Error: spawn /path/to/wrapper ENOENT` | `ORCA_SYSTEM_SSH_PATH` points at a file that does not exist or is not executable. Create it (`make ssh-setup` installs `~/bin/orca-ssh-no-mux`) and `chmod +x`. Note Orca resolves this per-launch, so a **relative** path silently breaks whenever Orca is started from another directory — always export an absolute one |
+| the **phone** shows the session list and preview text fine, but opening a session sits on a loading spinner forever | **OPEN — unsolved as of 2026-08-27.** Two plausible-looking explanations were tested and both DISPROVED, so do not re-spend time on them: (a) it is *not* the relay-upload bug in the row above — fixing that restored desktop→sandbox connections completely while the phone stayed stuck; (b) it is *not* desktop/mobile version skew — upgrading both to the newest builds changed nothing. What the symptom does tell us: the phone↔desktop channel is alive at some level, since the list and preview arrive; only the per-session detail view never resolves. Known-good vs broken, narrowed 2026-08-27: the desktop opens *the same session* and works normally; on the phone that session — and a freshly created one — shows an empty chat pane with a spinner. Pairing is over Tailscale. So the agent, the box and the session state are all fine; only the phone's chat/transcript stream fails, while smaller payloads (list, preview) arrive. Next step is evidence, not another guess — run the desktop from a terminal, open a session on the phone, and read what the desktop logs in that window |
+| `make ssh-setup` looks like it didn't insert the hook correctly | `sbx`'s SSH support is young and its `Host *.sbx` block shape has moved before — read the printed section of `~/.ssh/config` the script prints at the end; the insertion logic is defensive but pattern-based |
+| `sbx template save` step fails or the box isn't what you expected | confirm you're saving the box you actually finished provisioning (`SANDBOX=`), and that its deps installed before you ran `make template-save` |
 
-Install and startup output is shown only during `sbx run` / `sbx create` and is
-not retained. `make verify` reproduces the same chain in a throwaway container,
-which is the fastest way to see what a startup command actually printed.
+## 10. Optional: per-workspace environments (experimental)
+
+Everything above pre-provisions a fixed pool. Orca separately supports
+**per-workspace environments** — Orca itself calls create/suspend/resume/
+destroy scripts to spin an environment up per worktree instead. `sbx` is a
+valid provider for it. This repo ships example scripts for it —
+`orca/hooks/create.sh`, `suspend.sh`, `resume.sh`, `destroy.sh` — wrapping the
+same `sbx create shell` / `sbx stop` / `sbx exec ... true` / `sbx rm -f`
+primitives the pool flow uses.
+
+**This is explicitly experimental and unverified here.** The design this repo
+is built from flags it as "schema changes fast," and doesn't show the actual
+`orca.yaml` `environmentRecipes` syntax — only the four scripts. `orca/orca.yaml`
+ships as a commented-out placeholder for that reason; check
+[onorca.dev/docs](https://www.onorca.dev/docs/ways-to-run) for the current
+schema before relying on it, and reach for the pool flow (§4) first. To try
+it anyway: Settings → Experimental → **Cloud VM**, install the
+`orca-per-workspace-env` skill, and the `environmentRecipes` entry must live
+on the **primary checkout's** `orca.yaml`, not just a feature branch, or Orca
+won't offer it when creating a worktree.
+
+## 11. Configuration reference
+
+### Make variables
+
+Override on the command line: `make pool-create REPO=~/work/x CPUS=8`.
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `POOL_DIR` | `~/work` | `pool-create` — where per-box clones live |
+| `BOXES` | `box1 box2 box3` | `pool-create`, `pool-list`, `pool-stop`, `pool-rm`, `doctor` |
+| `CPUS` | `4` | `pool-create`, `doctor` (sizing check) |
+| `MEMORY` | `8g` | `pool-create` |
+| `BOX_TEMPLATE` | *(empty)* | `pool-create` — `-t <image>`, empty = plain shell sandbox |
+| `REPO` | — | `pool-create` — required, host path to clone |
+| `SANDBOX`, `IMAGE` | — | `template-save` — both required |
+
+`ORCA_WORKSPACE_ID` is exported **by Orca** into the optional per-workspace
+environment scripts (§10) — read it, don't set it.
