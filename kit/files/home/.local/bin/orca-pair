@@ -6,12 +6,64 @@
 #   orca-pair --mobile     switch to mobile pairing and print the QR to scan
 #   orca-pair --runtime    switch back to the default desktop/web offer
 #   orca-pair --status     print the readiness JSON only
+#   orca-pair --qr STYLE   how to draw the QR: half (default), braille, off
 set -euo pipefail
+
+# --- QR size -----------------------------------------------------------------
+# Orca already renders the QR in its compact form: half-block glyphs, one text
+# row per TWO module rows. There is no smaller SOLID rendering -- the module
+# count is fixed by the pairing URL, which is ~200 characters of token and key,
+# and a terminal cell is about twice as tall as it is wide, so one cell per
+# module column is what keeps the code square. That still comes to roughly
+# 55x28 cells, which overflows a normal window.
+#
+#   half     what Orca emits. Always scannable. The default for that reason.
+#   braille  the same modules repacked into braille cells, which hold 2 module
+#            columns by 4 module rows each: half the width AND half the height,
+#            aspect preserved. Whether a phone can READ it depends on the font
+#            -- braille dots are drawn with gaps, and a font that draws them
+#            small breaks up the finder patterns. Try it; fall back to half.
+#   off      skip the QR (the pairing URL is printed either way).
+QR_STYLE="${ORCA_QR_STYLE:-half}"
+_args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --qr)   QR_STYLE="${2:-}"; shift 2 ;;
+    --qr=*) QR_STYLE="${1#--qr=}"; shift ;;
+    *)      _args+=("$1"); shift ;;
+  esac
+done
+set -- ${_args[@]+"${_args[@]}"}
+case "$QR_STYLE" in
+  half|braille|off) ;;
+  *) echo "orca-pair: unknown --qr style '$QR_STYLE' (half, braille, off)" >&2; exit 1 ;;
+esac
+# Exported, not passed along: the --mobile branch re-execs this script.
+export ORCA_QR_STYLE="$QR_STYLE"
 
 STATE="${HOME}/.local/state/orca"
 LOG="${STATE}/serve.log"
 CFG="${HOME}/.config/orca-kit"
 TIMEOUT="${TIMEOUT:-120}"
+
+# Read the last readiness block out of serve.log.
+#
+# Why not `jq -R ... fromjson`, which is the obvious way to skip the log's
+# non-JSON lines: with RAW input, jq (1.8.1 here) replaces a multi-byte
+# character that straddles its read buffer with U+FFFD. The readiness line runs
+# to ~7 KB and the QR inside it is nothing but multi-byte block glyphs, so that
+# path silently flipped a module or two in every QR this script has ever
+# printed -- invisible, and paid for out of the code's error-correction budget.
+# Pre-filtering with grep and handing jq real JSON, one candidate line at a
+# time, is byte-exact. Candidates are tried newest-last so `tail -1` still wins,
+# and a half-written line simply fails to parse and is skipped.
+read_ready() {
+  grep -a 'orca_server_ready' "$LOG" 2>/dev/null | tail -20 | while IFS= read -r line; do
+    printf '%s\n' "$line" \
+      | jq -ce 'select(.type == "orca_server_ready" and .schemaVersion == 1)' 2>/dev/null || true
+  done | tail -1
+}
+
 
 # The mobile app pairs by scanning a QR, which the runtime only produces when it
 # was started with --mobile-pairing. That is a serve-time flag, so switching
@@ -23,8 +75,7 @@ if [ "${1:-}" = "--mobile" ] || [ "${1:-}" = "--runtime" ]; then
   # Only restart if the scope actually has to change. Switching costs a full
   # runtime stop (up to 120s) and start, and asking for the scope you are
   # already serving should cost nothing.
-  have="$(jq -Rrc 'fromjson? | select(.type == "orca_server_ready") | .pairing.scope // empty' \
-            "$LOG" 2>/dev/null | tail -1 || true)"
+  have="$(read_ready | jq -r '.pairing.scope // empty' 2>/dev/null || true)"
   if [ "$have" = "$want" ]; then
     printf '%s\n' "$want" > "${CFG}/pairing-mode"
     echo "already serving ${want} pairing -- no restart needed"
@@ -54,7 +105,7 @@ fi
 ready=""
 deadline=$(( $(date +%s) + TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  ready="$(jq -Rrc 'fromjson? | select(.type == "orca_server_ready" and .schemaVersion == 1)' "$LOG" 2>/dev/null | tail -1 || true)"
+  ready="$(read_ready || true)"
   [ -n "$ready" ] && break
   sleep 2
 done
@@ -72,6 +123,17 @@ if [ "${1:-}" = "--status" ]; then
 fi
 
 avail="$(echo "$ready" | jq -r .pairing.available)"
+qr="$(echo "$ready" | jq -r '.pairing.qr // empty')"
+if [ "$QR_STYLE" = "off" ]; then qr=""; fi
+
+# Start the QR near the top of a fresh screen when there is a terminal to
+# clear. It is 28-plus rows on its own, and printed under the pairing phases
+# that lead here it lands in the scrollback -- the one place a phone camera
+# cannot follow it.
+if [ -n "$qr" ] && [ -t 1 ]; then
+  printf '\033[2J\033[H'
+fi
+
 echo "bound:      $(echo "$ready" | jq -r .boundEndpoint)"
 echo "advertised: $(echo "$ready" | jq -r .advertisedEndpoint)"
 
@@ -79,6 +141,70 @@ if [ "$avail" != "true" ]; then
   echo "pairing unavailable: $(echo "$ready" | jq -r '.pairing.reason // "?"')" >&2
   echo "guidance: $(echo "$ready" | jq -r '.pairing.guidance // "-"')" >&2
   exit 2
+fi
+
+# Repack Orca's half-block QR into braille cells. Reads the module grid back
+# out of the glyphs -- on a white background a space is two light modules, an
+# upper half block is dark-over-light, a lower half block light-over-dark, a
+# full block two dark -- so nothing is re-encoded and the credential is never
+# written anywhere. Prints nothing and fails if python3 is missing; the caller
+# falls back to what Orca gave it.
+braille_qr() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c '
+import re, sys
+ANSI = re.compile("\x1b\\[[0-9;]*m")
+HALF = {" ": (0, 0), "\u2580": (1, 0), "\u2584": (0, 1), "\u2588": (1, 1)}
+grid = []
+for line in sys.stdin.read().split("\n"):
+    line = ANSI.sub("", line)
+    if line == "":
+        continue
+    top, bot = [], []
+    for ch in line:
+        t, b = HALF.get(ch, (0, 0))
+        top.append(t); bot.append(b)
+    grid.append(top); grid.append(bot)
+if len(grid) < 8:
+    sys.exit(1)
+w = max(len(r) for r in grid)
+for r in grid:
+    r.extend([0] * (w - len(r)))
+# Pad to whole braille cells with LIGHT modules: extra quiet zone never hurts a
+# decoder, a clipped finder pattern does.
+while len(grid) % 4:
+    grid.append([0] * w)
+if w % 2:
+    for r in grid:
+        r.append(0)
+    w += 1
+# Braille dots are not in raster order: left column is dots 1,2,3,7 and right
+# column dots 4,5,6,8 -- bits 0,1,2,6 and 3,4,5,7.
+BITS = ((0, 1, 2, 6), (3, 4, 5, 7))
+for y in range(0, len(grid), 4):
+    print("".join(
+        chr(0x2800 + sum(1 << BITS[dx][dy]
+                         for dx in (0, 1) for dy in range(4)
+                         if grid[y + dy][x + dx]))
+        for x in range(0, w, 2)))
+'
+}
+
+if [ -n "$qr" ]; then
+  echo "scan this with the Orca mobile app:"
+  echo
+  if [ "$QR_STYLE" = "braille" ]; then
+    printf '%b\n' "$qr" | braille_qr || {
+      echo "(braille render unavailable -- python3 is missing; showing full size)" >&2
+      printf '%b\n' "$qr"
+    }
+  else
+    printf '%b\n' "$qr"
+  fi
+  echo
+  if [ "$QR_STYLE" = "half" ]; then
+    echo "too big for the window? re-run with --qr braille (half the size)"
+  fi
 fi
 
 cat <<'WARN'
@@ -89,16 +215,11 @@ WARN
 echo
 echo "  $(echo "$ready" | jq -r .pairing.url)"
 echo
-qr="$(echo "$ready" | jq -r '.pairing.qr // empty')"
-if [ -n "$qr" ]; then
-  echo "scan this with the Orca mobile app:"
-  echo
-  printf '%b\n' "$qr"
-else
+if [ -z "$qr" ]; then
   echo "web client:"
   echo "  $(echo "$ready" | jq -r '.pairing.webClientUrl // "(none -- mobile scope has no web client)"')"
+  echo
 fi
-echo
 echo "If the client cannot connect, the advertised address is not routed to the"
 echo "bound port. Publish it on the host -- and NOT on 6768, which the Orca"
 echo "desktop app already owns:  sbx ports <sandbox> --publish 6769:6768"

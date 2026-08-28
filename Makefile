@@ -17,6 +17,10 @@ ORCA_PORT    ?= 6768
 # dies at authentication with a token the desktop has never seen. Prefer
 # `make pair-all`, which picks a free one per sandbox instead of pinning any.
 HOST_PORT    ?= 6769
+# How to draw the phone QR: half (default, always scannable), braille (half the
+# width and half the height, but whether a phone can read it depends on the
+# terminal font), off. A pairing QR is ~55x28 cells and overflows most windows.
+QR           ?= half
 AGENT        ?= claude
 # sessions to compare in `make bench`
 N            ?= 4
@@ -189,16 +193,16 @@ setup:
 # scopes, and neither flip disturbs a client that is already paired.
 # scripts/pair-sandbox.sh carries the why for each of those three facts.
 pair-all:
-	@bash scripts/pair-sandbox.sh $(SANDBOX) $(PORT)
+	@QR_STYLE=$(QR) bash scripts/pair-sandbox.sh $(SANDBOX) $(PORT)
 
 ## pair: print the pairing URL (a credential -- do not paste it anywhere)
 # Reads the CURRENT offer; changes nothing. Use pair-all to set one up.
 pair:
 	sbx exec $(SANDBOX) -- orca-pair
 
-## pair-mobile: switch to mobile pairing and print the QR for the phone app
+## pair-mobile: switch to mobile pairing and print the QR -- QR=braille for a half-size code
 pair-mobile:
-	sbx exec -it $(SANDBOX) -- orca-pair --mobile
+	sbx exec -it $(SANDBOX) -- env ORCA_QR_STYLE=$(QR) orca-pair --mobile
 
 ## pair-desktop: switch back to the desktop/web pairing offer
 pair-desktop:

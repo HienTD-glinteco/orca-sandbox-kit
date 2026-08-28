@@ -35,6 +35,13 @@ PORT="${2:-}"
 HERE_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CPORT="${ORCA_PORT:-6768}"          # the port INSIDE the sandbox; never changes
 ASSUME_YES="${ASSUME_YES:-0}"
+# half (default) | braille (half the width AND height, font-dependent) | off.
+# See the comment block at the top of kit/files/home/.local/bin/orca-pair.
+QR_STYLE="${QR_STYLE:-${ORCA_QR_STYLE:-half}}"
+case "$QR_STYLE" in
+  half|braille|off) ;;
+  *) echo "pair-sandbox: unknown QR style '$QR_STYLE' (half, braille, off)" >&2; exit 1 ;;
+esac
 
 die() { echo "pair-sandbox: $*" >&2; exit 1; }
 step() { printf '\n== %s ==\n' "$1"; }
@@ -212,7 +219,8 @@ echo "  restarting the runtime in mobile scope ..."
 # taken a TTY for it, and a pipe can mangle the render on some terminals.
 sbx exec -it "$SANDBOX" -- bash -lc "echo '${TSIP}:${PORT}' > ~/.config/orca-kit/pairing-address
   echo mobile            > ~/.config/orca-kit/pairing-mode
-  orca-serve restart >/dev/null && orca-pair" || die "failed to produce the mobile QR"
+  orca-serve restart >/dev/null && ORCA_QR_STYLE='${QR_STYLE}' orca-pair" \
+  || die "failed to produce the mobile QR"
 
 cat <<EOF
 

@@ -222,6 +222,22 @@ The phone app pairs from a **QR**, which only exists in mobile scope —
 The default scope has a web-client URL and no QR, which is why the web UI says
 scanning is unsupported.
 
+**If the QR does not fit the window.** A pairing URL is ~200 characters of
+device token and key material, which is a 55x28-cell code — and that is already
+Orca's compact rendering, one text row per two module rows. There is no smaller
+*solid* drawing of it. `QR=braille` repacks the same modules into braille cells,
+which hold 2 module columns by 4 module rows each: **28x14, half in both
+directions**, aspect preserved. Whether a phone can read it depends on the
+terminal font, because braille dots are drawn with gaps that can break up the
+finder patterns — so `half` stays the default, and `braille` is worth one try:
+
+```bash
+make pair-all SANDBOX=box1 QR=braille     # or: make pair-mobile SANDBOX=box1 QR=braille
+```
+
+`QR=off` skips the code and prints only the URL. Either way the QR now starts at
+the top of a cleared screen, so it is not already scrolled away when it appears.
+
 ### 5a. Desktop *and* phone on the same sandbox
 
 `make pair-all SANDBOX=<name>` does this in one command — after `make up`,
@@ -556,6 +572,7 @@ Override on the command line: `make run SANDBOX=orca2`.
 | `ORCA_VERSION` | `v1.4.187` | `template` |
 | `ORCA_PORT` | `6768` | `ports`, `tunnel` — the port INSIDE the sandbox; never change it |
 | `HOST_PORT` | `6769` | `ports`, `tunnel` — the host side. Never 6768: that is the desktop app's own port |
+| `QR` | `half` | `pair-all`, `pair-mobile` — `braille` halves the QR, `off` drops it |
 | `AGENT` | `claude` | `run` — must match the template's base variant |
 | `PREVIEW_PORT_BASE` / `_END` | `3100` / `3119` | `preview-ports` — must match `orca/hooks/setup.sh` |
 | `N` | `4` | `bench` |

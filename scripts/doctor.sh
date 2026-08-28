@@ -133,7 +133,12 @@ echo
 echo "runtime"
 if pgrep -u "$(id -u)" -f "${PREFIX}/squashfs-root" >/dev/null 2>&1; then
   ok "runtime process is up"
-  ready="$(jq -Rrc 'fromjson? | select(.type=="orca_server_ready" and .schemaVersion==1)' "$LOG" 2>/dev/null | tail -1)"
+  # Not `jq -R ... fromjson`: with raw input jq turns a multi-byte character
+  # that straddles its read buffer into U+FFFD, and the readiness line is ~7 KB
+  # of mostly multi-byte block glyphs. Pre-filter with grep, parse real JSON.
+  ready="$(grep -a 'orca_server_ready' "$LOG" 2>/dev/null | tail -20 | while IFS= read -r l; do
+             printf '%s\n' "$l" | jq -ce 'select(.type=="orca_server_ready" and .schemaVersion==1)' 2>/dev/null || true
+           done | tail -1)"
   if [ -n "$ready" ]; then
     adv="$(echo "$ready" | jq -r .advertisedEndpoint)"
     ok "ready: bound $(echo "$ready" | jq -r .boundEndpoint), advertised ${adv}"
