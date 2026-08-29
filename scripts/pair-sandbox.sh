@@ -51,6 +51,25 @@ command -v sbx >/dev/null || die "sbx is not on PATH (this script runs on the HO
 
 in_box() { sbx exec "$SANDBOX" -- bash -lc "$1"; }
 
+# `sbx ports` prints a COLUMN TABLE, not host:port pairs:
+#     HOST IP          HOST PORT   SANDBOX PORT   PROTOCOL
+#     127.0.0.1        6772        6768           tcp
+# There is no colon in front of the host port, so the obvious `grep ":${PORT}"`
+# matches nothing and every "is this port already mine?" test silently answers
+# no. That is not cosmetic: it made the port scanner refuse to reuse this
+# sandbox's own port, and it made the failure message below report a mapping
+# that plainly exists as "not listed for this sandbox" -- pointing the diagnosis
+# at a port conflict that was never there. Match the column instead.
+# NR>1 skips the header, and also skips the single-line "No published ports".
+has_mapping() {                        # has_mapping <sandbox> <host-port>
+  sbx ports "$1" 2>/dev/null | awk -v p="$2" 'NR>1 && $2 == p { hit = 1 } END { exit !hit }'
+}
+show_mapping() {                       # show_mapping <sandbox> <host-port>
+  sbx ports "$1" 2>/dev/null \
+    | awk -v p="$2" 'NR>1 && $2 == p { printf "%s:%s -> %s/%s\n", $1, $2, $3, $4 }' \
+    | paste -sd', ' - | grep . || echo 'not listed for this sandbox'
+}
+
 # --- preconditions ----------------------------------------------------------
 step "sandbox ${SANDBOX}"
 sbx ls 2>/dev/null | grep -qw "$SANDBOX" || die "no sandbox named '${SANDBOX}'"
@@ -89,20 +108,17 @@ fi
 # --- pick a host port -------------------------------------------------------
 # Why scan from 6769: 6768 belongs to the desktop Orca, and a second sandbox
 # must not reuse the first one's port either.
-MINE="$(sbx ports "$SANDBOX" 2>/dev/null || true)"
 if [ -z "$PORT" ]; then
   for candidate in $(seq 6769 6799); do
     # Why "or already mine": on a re-run this sandbox's own published port is in
     # use, and skipping it would hand the sandbox a second, pointless port.
-    # Substring-matching the number keeps this independent of `sbx ports`
-    # output formatting.
     if ! ss -ltn 2>/dev/null | grep -q ":${candidate} " \
-       || printf '%s' "$MINE" | grep -q ":${candidate}\b"; then
+       || has_mapping "$SANDBOX" "$candidate"; then
       PORT="$candidate"; break
     fi
   done
   [ -n "$PORT" ] || die "no free host port in 6769-6799"
-  if printf '%s' "$MINE" | grep -q ":${PORT}\b"; then
+  if has_mapping "$SANDBOX" "$PORT"; then
     echo "  reusing host port ${PORT} (already published to ${SANDBOX})"
   else
     echo "  chose free host port ${PORT}"
@@ -123,11 +139,26 @@ else echo "  note: no tailnet address -- the phone step will be skipped"; fi
 # Re-publishing an existing mapping is not an error worth stopping for.
 step "publishing sandbox ${CPORT} on the host"
 publish() {
-  if sbx ports "$SANDBOX" --publish "$1:${PORT}:${CPORT}/tcp" 2>/dev/null; then
+  local err rc
+  err="$(sbx ports "$SANDBOX" --publish "$1:${PORT}:${CPORT}/tcp" 2>&1 >/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
     echo "  published $1:${PORT} -> ${CPORT}"
-  else
-    echo "  $1:${PORT} already published (or refused) -- continuing"
+    return 0
   fi
+  # Why re-read the mapping list rather than trust the exit code: re-publishing a
+  # mapping this sandbox ALREADY has is a harmless no-op, and it is the only
+  # failure here worth ignoring. Everything else has to be shown -- a host port
+  # held by a DIFFERENT sandbox is the obvious one, and `sbx ports` for THIS
+  # sandbox cannot reveal it, so only sbx's own message can. Swallowing that
+  # stderr turned a refusal into a cheerful "continuing", and the run then died
+  # twenty lines later at the probe with no clue as to why.
+  if has_mapping "$SANDBOX" "$PORT"; then
+    echo "  $1:${PORT} already published to ${SANDBOX} -- continuing"
+  else
+    echo "  publish REFUSED for $1:${PORT} -> ${CPORT}" >&2
+    if [ -n "$err" ]; then printf '    %s\n' "$err" >&2; fi
+  fi
+  return 0
 }
 publish 127.0.0.1
 [ -n "$TSIP" ] && publish "$TSIP"
@@ -139,13 +170,15 @@ publish 127.0.0.1
 # in MOBILE.md), so one request settles it. Without this the failure surfaces
 # much later, as a desktop error that blames the network.
 step "verifying 127.0.0.1:${PORT} actually reaches the runtime"
-probe="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/" 2>/dev/null || true)"
+probe_loopback() {
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/" 2>/dev/null || true
+}
+probe="$(probe_loopback)"
 if [ "$probe" = "000" ] || [ -z "$probe" ]; then
-  # Why split the diagnosis: a dead host port and a dead runtime both come back
-  # as 000 from curl, and they are fixed in opposite places. If the host port is
-  # being LISTENED on, the forward exists and the connection was reset from the
-  # far end -- nothing is serving 6768 inside the box. If nothing listens, the
-  # publish never took.
+  # Why split the diagnosis three ways: a dead host port and a dead runtime both
+  # come back as 000 from curl, and they are fixed in opposite places. If the
+  # host port is being LISTENED on, the forward exists and the connection was
+  # reset from the far end -- nothing is serving ${CPORT} inside the box.
   if ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PORT} "; then
     die "127.0.0.1:${PORT} is published but the connection is refused from inside.
   The forward is fine; the runtime in ${SANDBOX} is not listening on ${CPORT}.
@@ -155,11 +188,38 @@ if [ "$probe" = "000" ] || [ -z "$probe" ]; then
       sbx exec ${SANDBOX} -- bash -lc 'tail -40 ~/.local/state/orca/serve.log'
       sbx exec ${SANDBOX} -- orca-serve"
   fi
-  die "nothing is listening on 127.0.0.1:${PORT}; the publish did not take effect.
-    mapping: $(sbx ports "$SANDBOX" 2>/dev/null | grep ":${PORT}" | head -1 || echo 'not listed for this sandbox')
-  Free the port, or re-run without PORT= and let this script pick an unused one:
-      sbx ports ${SANDBOX} --unpublish 127.0.0.1:${PORT}:${CPORT}/tcp
-      make pair-all SANDBOX=${SANDBOX}"
+
+  # Nothing is listening. If sbx nevertheless has the mapping on file for THIS
+  # sandbox, the two disagree: sbx is holding a forward for a container that no
+  # longer exists. That is what a stop/start does -- the reservation survives,
+  # the forward does not -- and it is why `--publish` answers "409 already
+  # published" while the port is dead. Neither a re-publish nor `make up` can
+  # fix it, because both are no-ops against a record that already says yes.
+  # Dropping the mapping and laying it down again is the one thing that does.
+  if has_mapping "$SANDBOX" "$PORT"; then
+    echo "  ${PORT} is on file for ${SANDBOX} but nothing is listening --"
+    echo "  the forward is stale (restarted sandbox); rebuilding it"
+    for ip in 127.0.0.1 ${TSIP:-}; do
+      sbx ports "$SANDBOX" --unpublish "${ip}:${PORT}:${CPORT}/tcp" >/dev/null 2>&1 || true
+    done
+    publish 127.0.0.1
+    if [ -n "$TSIP" ]; then publish "$TSIP"; fi
+    probe="$(probe_loopback)"
+    if [ "$probe" != "000" ] && [ -n "$probe" ]; then
+      echo "  rebuilt -- the forward answers again"
+    fi
+  fi
+fi
+if [ "$probe" = "000" ] || [ -z "$probe" ]; then
+  die "nothing is listening on 127.0.0.1:${PORT}.
+    mapping:   $(show_mapping "$SANDBOX" "$PORT")
+    listening: $(ss -ltn 2>/dev/null | awk '{print $4}' | grep -oE '6[78][0-9]{2}$' | sort -u | paste -sd' ' - | grep . || echo 'nothing in 6700-6899')
+  A mapping listed above with no listener means rebuilding it in place did not
+  take. Let the script pick a port that has never been used for this sandbox:
+      make pair-all SANDBOX=${SANDBOX}     # no PORT= -- it scans 6769-6799
+  If that fails too, the sandbox's networking needs a clean slate:
+      sbx stop ${SANDBOX} && sbx start ${SANDBOX}
+      make setup SANDBOX=${SANDBOX}"
 fi
 echo "  HTTP ${probe} -- the runtime is reachable on loopback"
 
