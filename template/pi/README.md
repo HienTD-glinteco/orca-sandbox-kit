@@ -59,6 +59,29 @@ one opened separately. To skip the auto-launch on the entrypoint shell
 itself too, set `PI_SANDBOX_SKIP_AUTOLAUNCH=1` before it starts (e.g.
 `sbx run --template ... -e PI_SANDBOX_SKIP_AUTOLAUNCH=1 shell`).
 
+## Update an already-running sandbox
+
+`sbx template load`/`--push` only affects sandboxes created *after* the
+reload -- an existing sandbox keeps running on whatever image it was
+created from, and `sbx stop`/`sbx run` on the same name just restarts that
+same container. Picking up a new template normally means recreating the
+sandbox:
+
+```console
+$ sbx stop <name>
+$ sbx rm <name>
+$ sbx run --template <you>/pi-sandbox-template:v1 --name <name> shell
+```
+
+For a change to just `pi-autolaunch.sh` (the auto-launch logic, not the
+Node/`pi` install itself), you can skip recreating and hot-patch the file
+directly into the running sandbox instead -- `.bashrc` sources it fresh on
+every new shell:
+
+```console
+$ sbx cp template/pi/pi-autolaunch.sh <name>:/home/agent/.pi-autolaunch.sh
+```
+
 ## Credentials
 
 Don't bake API keys into the image -- `sbx template save`/`docker build`

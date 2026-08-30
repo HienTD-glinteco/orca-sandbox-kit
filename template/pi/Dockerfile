@@ -37,26 +37,9 @@ RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent && \
 # only shows up later as "the shell did not start pi".
 RUN command -v pi >/dev/null || { echo "pi binary missing from PATH" >&2; exit 1; }
 
-# Auto-launch pi in interactive shells, so attaching to the sandbox drops
-# straight into it -- guarded so it:
-#   * only fires for interactive shells, never for pi's own `bash -c` tool
-#     calls (which are non-interactive and never source ~/.bashrc)
-#   * only fires in the sandbox's OWN entrypoint shell (PPID 1, i.e. a
-#     direct child of tini), never in a shell opened separately into the
-#     running sandbox -- `sbx exec -it <box> -- bash`, a paired client's
-#     "open terminal" action, etc. all get a shell whose parent is outside
-#     this process tree, so they land in plain bash instead of relaunching
-#     pi. Without this check, EVERY interactive shell in the sandbox
-#     re-triggers pi, including ones meant to be a plain terminal.
-#   * only fires once per shell tree (PI_AUTOLAUNCHED), so quitting pi
-#     returns to a plain bash prompt instead of relaunching
-#   * can still be skipped with PI_SANDBOX_SKIP_AUTOLAUNCH=1 on the
-#     entrypoint shell itself, if you want that to stay plain too
-RUN cat >> /home/agent/.bashrc <<'EOF'
-
-# --- pi sandbox template: auto-launch pi ---
-if [[ $- == *i* ]] && [[ "$PPID" == "1" ]] && [[ -z "${PI_SANDBOX_SKIP_AUTOLAUNCH:-}" ]] && [[ -z "${PI_AUTOLAUNCHED:-}" ]]; then
-  export PI_AUTOLAUNCHED=1
-  pi
-fi
-EOF
+# The auto-launch logic lives in its own file (see pi-autolaunch.sh for the
+# guards and why they matter) instead of inline here, so it can be dropped
+# into an already-running sandbox with `sbx cp` to pick up a fix without
+# recreating the sandbox from a new template image.
+COPY --chown=agent:agent pi-autolaunch.sh /home/agent/.pi-autolaunch.sh
+RUN printf '\n[ -f ~/.pi-autolaunch.sh ] && . ~/.pi-autolaunch.sh\n' >> /home/agent/.bashrc
