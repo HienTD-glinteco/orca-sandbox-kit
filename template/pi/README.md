@@ -94,8 +94,29 @@ $ sbx secret set anthropic --sandbox <name> -t "$ANTHROPIC_API_KEY"
 ```
 
 `pi` supports 30+ providers -- swap `anthropic` for whichever `sbx secret
-set` targets your provider, or set the raw API key env var (`ANTHROPIC_API_KEY`,
+set` targets your provider (known services: `anthropic`, `cursor`, `droid`,
+`github`, `google`, `groq`, `mistral`, `nebius`, `openai`, `openrouter`,
+`xai`), or set the raw API key env var (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, ...) directly with `sbx run -e VAR=value`.
+
+### A provider not in that list -- e.g. OpenCode Go
+
+For a provider `sbx secret set` doesn't know about, use `sbx secret
+set-custom` instead -- it works standalone (no kit required): it maps an
+env var + placeholder to a host, and the proxy swaps the placeholder for
+the real key on outbound requests to that host, so the real key still
+never enters the sandbox. Per
+[pi's provider table](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md),
+both OpenCode Zen and OpenCode Go read the same `OPENCODE_API_KEY`
+env var (they differ by the `opencode/<model>` vs `opencode-go/<model>`
+model id you pick in `pi`):
+
+```console
+$ sbx secret set-custom --host opencode.ai --env OPENCODE_API_KEY --value "$OPENCODE_GO_API_KEY"
+$ sbx policy allow network opencode.ai
+```
+
+Then in `pi`, select a Go-tier model, e.g. `/model opencode-go/kimi-k3`.
 
 ## Network policy
 
