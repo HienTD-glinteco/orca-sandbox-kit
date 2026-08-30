@@ -2,7 +2,7 @@
 #
 # Two kinds of target, and it matters which machine you are on:
 #   * `sbx ...` targets run on your HOST (sbx is a host CLI)
-#   * `docker ...` targets build and test the template image anywhere
+#   * `docker ...` targets build and verify the template image anywhere
 #
 SHELL := /bin/bash
 
@@ -22,8 +22,6 @@ HOST_PORT    ?= 6769
 # terminal font), off. A pairing QR is ~55x28 cells and overflows most windows.
 QR           ?= half
 AGENT        ?= claude
-# sessions to compare in `make bench`
-N            ?= 4
 # Must match the range .orca/setup.sh assigns from (PREVIEW_PORT_BASE/_END).
 PREVIEW_PORT_BASE ?= 3100
 PREVIEW_PORT_END  ?= 3119
@@ -36,11 +34,21 @@ help:
 	@echo
 	@grep -hE '^## ' $(MAKEFILE_LIST) | sed -E 's/^## ([a-z-]+): /make \1\t/' | column -t -s $$'\t' | sed 's/^/  /'
 	@echo
-	@echo '  first run:  make template template-load policy'
-	@echo '              make run PROJECTS="~/work/a ~/work/b ~/ref:ro"'
-	@echo '              make up            # REQUIRED -- holds the box AND starts the runtime'
-	@echo "              make pair-all      # desktop + phone, one command"
-	@echo "  after that: make attach       # name only, no flags"
+	@echo "  There are two ways in, and they differ in ONE thing: whether the"
+	@echo "  sandbox restarts its own runtime. Only a --kit box does."
+	@echo
+	@echo "  a sandbox you already have (nothing to build):"
+	@echo "    make up SANDBOX=<name>       # REQUIRED -- holds the box up"
+	@echo "    make setup SANDBOX=<name>    # install Orca, start it, pair both clients"
+	@echo
+	@echo "  a sandbox this repo creates (survives a restart on its own):"
+	@echo "    make template template-load policy"
+	@echo '    make run PROJECTS="~/work/a ~/work/b ~/ref:ro"'
+	@echo "    make up"
+	@echo "    make pair-all                # desktop + phone, one command"
+	@echo
+	@echo "  after that:  make up           # every time -- the box AND the runtime"
+	@echo "               make status       # is it serving, and what does it advertise"
 
 # ------------------------------------------------------------- template ---
 
@@ -86,7 +94,7 @@ kit-push:
 policy:
 	sbx policy allow network github.com,objects.githubusercontent.com,registry.npmjs.org,api.anthropic.com
 
-## up: start the sandbox and keep it up, detached in tmux
+## up: hold the sandbox up (detached tmux) AND make sure the runtime is serving
 # sbx 0.39.0 stops a sandbox when nothing is using it, and exposes no idle
 # setting. Neither `sbx run --detached` nor a background `sbx exec` prevents it;
 # both were tried and the sandbox still stopped. The only thing observed to hold
@@ -233,23 +241,6 @@ clone:
 tunnel:
 	SANDBOX=$(SANDBOX) ORCA_PORT=$(ORCA_PORT) HOST_PORT=$(HOST_PORT) ./scripts/host-tunnel.sh $(URL)
 
-## session: create a worktree -- make session NAME=fix-login WORKTREE_AGENT=pi
-session:
-	@test -n "$(NAME)" || { echo "usage: make session NAME=<branch> [PROMPT='...'] [WORKTREE_AGENT=claude|none]" >&2; exit 1; }
-	sbx exec $(SANDBOX) -- orca worktree create --name "$(NAME)" \
-	  $(if $(filter-out none,$(or $(WORKTREE_AGENT),claude)),--agent $(or $(WORKTREE_AGENT),claude),) \
-	  --setup run $(if $(PROMPT),--prompt "$(PROMPT)",) --json
-
-## fanout: create several sessions at once -- make fanout ARGS="name1 'prompt' name2 'prompt'"
-# Wrapper over `make session`; scripts/fanout.sh has the naming caveat.
-fanout:
-	@test -n "$(ARGS)" || { echo 'usage: make fanout ARGS="<name> <prompt> [<name> <prompt>...]"' >&2; exit 1; }
-	@SANDBOX=$(SANDBOX) bash scripts/fanout.sh $(ARGS)
-
-## sessions: what every agent is doing
-sessions:
-	sbx exec $(SANDBOX) -- orca worktree ps
-
 ## logs: tail the runtime log inside the sandbox
 logs:
 	sbx exec $(SANDBOX) -- tail -f /home/agent/.local/state/orca/serve.log
@@ -334,17 +325,13 @@ verify:
 	@./scripts/gate-06-startup-chain.sh
 	@./scripts/gate-07-restart.sh
 
-## bench: measure N sandboxes vs one sandbox with N worktrees -- make bench N=4
-bench:
-	@N=$(N) ./scripts/bench-topology.sh
-
 ## libs: regenerate the package list for another base -- make libs BASE=debian:12
 libs:
 	@./scripts/find-missing-libs.sh $(BASE)
 
 .PHONY: help template template-load template-push kit-validate kit-pack kit-push \
-        policy run run-notemplate ports preview-ports pair address projects \
-        projects-list clone tunnel attach session sessions \
-        logs doctor verify bench libs state-save state-restore state-list \
+        policy run run-notemplate setup ports preview-ports pair pair-all address \
+        projects projects-list clone tunnel attach serve \
+        logs doctor verify libs state-save state-restore state-list \
         profile-bind profile-status upgrade-check upgrade upgrade-watch down \
         preview-ports-off up stop pair-mobile pair-desktop sync-scripts status

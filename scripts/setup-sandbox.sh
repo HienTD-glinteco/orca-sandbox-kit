@@ -121,8 +121,8 @@ if [ -z "${agents// /}" ]; then
   NOTE: no agent binary on PATH in this sandbox (looked for claude, opencode, pi).
   Orca finds an agent by name, so a worktree created with --agent claude will
   start and then sit at that agent's own login prompt. Either install one, or
-  create the first session without an agent:
-      make session SANDBOX=${SANDBOX} NAME=t1 WORKTREE_AGENT=none
+  create the first worktree without an agent:
+      sbx exec ${SANDBOX} -- orca worktree create --name t1 --setup run
 EOF
 else
   echo "  agents available:${agents%% }"

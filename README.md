@@ -1,15 +1,16 @@
 # orca-sandbox-kit
 
 Run an [Orca](https://github.com/stablyai/orca) runtime **inside a Docker
-Sandbox**: one sandbox, many projects, several coding agents side by side,
-steered from a desktop, a browser or a phone.
+Sandbox** and drive it from a desktop, a browser or a phone. The sandbox holds
+the runtime; the sessions you open in it are opened from a paired client.
 
+- **paired in one command** — `make pair-all` publishes the port and issues one
+  link per client; [MOBILE.md](MOBILE.md) covers a phone off the tailnet
 - **many projects** — mount them at their host paths and register each with the
   runtime; worktrees for all of them live in one place
-- **many agents** — Claude Code, OpenCode and Pi are installed and launchable
-  per worktree; Orca finds an agent by its binary name on PATH
-- **from a phone** — one command pairs the desktop and the phone to the same
-  sandbox; [MOBILE.md](MOBILE.md) covers a phone off the tailnet
+- **many agents** — the template installs Claude Code, OpenCode and Pi, and Orca
+  finds an agent by its binary name on PATH. A sandbox adopted with `make setup`
+  gets none of them: install the one you want yourself
 - **disposable sandbox** — keep the Orca profile on a host-mounted directory and
   a recreated sandbox comes back paired, with its projects and ports intact
 
@@ -19,6 +20,25 @@ as a [template](https://docs.docker.com/ai/sandboxes/customize/templates/), a
 container, nothing to keep in sync.
 
 ## Quick start
+
+Two ways in. They differ in one thing, and it is the one that bites later:
+**only a sandbox created with `--kit ./kit/` starts its own runtime** when its
+container comes back.
+
+**A sandbox you already have.** Nothing to build:
+
+```bash
+make up SANDBOX=box1        # hold the box up -- first, always
+make setup SANDBOX=box1     # install Orca, start the runtime, pair both clients
+```
+
+`--kit` is create-time and `sbx kit add` refuses a kit with static files, so
+`make setup` copies the installer and the helpers in with `sbx cp` instead. What
+it cannot add is the kit's **startup command** — so this box needs `make up`
+after every stop, and it does not come with an agent binary.
+
+**A sandbox this repo creates.** Costs one image build, and restarts its runtime
+by itself afterwards:
 
 ```bash
 make template          # build the image with Orca baked in (once, ~5 min)
@@ -32,25 +52,35 @@ make pair-all          # pair the desktop AND the phone, one command
 `make up` is not optional and must come **before** anything that talks to the
 runtime. `sbx` stops a sandbox when no agent session is attached, and an open
 SSH session, a background `sbx exec` and `sbx run --detached` were all measured
-not to hold it. A box that stops takes the runtime with it and comes back as a
-fresh container with nothing restarting it — while `sbx ls` still says
-"running", because it is describing the new container.
+not to hold it. The box then comes back as a *fresh container*: a `--kit` box
+starts its runtime again there, an adopted one comes back with its ports still
+published and nothing listening behind them — while `sbx ls` says "running"
+either way, because it is describing the new container.
 
-Then, day to day:
+Then, day to day — `make` looks after the sandbox and the runtime, nothing above
+them:
 
 ```bash
-make up                              # start it in a detached tmux agent session
-make attach                          # ...or attach the agent TUI here
-make session NAME=fix-login          # a worktree + an agent
-make sessions                        # what every agent is doing
+make up                              # every time: the box AND the runtime
+make status                          # is it serving, and what is it advertising
+make attach                          # look at the agent TUI in this terminal
+make logs                            # tail the runtime log
 make down                            # stop cleanly -- always, before sbx rm
+```
+
+Worktrees and the agents in them are Orca's job, not `make`'s — open them from a
+paired client, or call the CLI that already lives in the sandbox:
+
+```bash
+sbx exec box1 -- orca worktree create --name fix-login --agent claude --setup run
+sbx exec box1 -- orca worktree ps
 ```
 
 `make help` lists everything. Full setup, configuration and troubleshooting:
 **[GUIDE.md](GUIDE.md)**.
 
 > `sbx` is a **host** CLI, so every `make` target that wraps it runs on your
-> machine, not inside the sandbox. `make verify` and `make bench` only need
+> machine, not inside the sandbox. `make verify` is the exception: it only needs
 > docker.
 
 ## Documentation
@@ -59,7 +89,6 @@ make down                            # stop cleanly -- always, before sbx rm
 | --- | --- |
 | **[GUIDE.md](GUIDE.md)** | setup, everyday use, what each `make` target runs, every supported setting |
 | [MOBILE.md](MOBILE.md) | a phone off the tailnet: cloudflared on the host, Cloudflare Access, and Orca Relay |
-| [AUDIT.md](AUDIT.md) | what was measured, what the usual advice gets wrong, and the mistakes this kit made on the way |
 
 ## What's in it
 
@@ -73,7 +102,6 @@ make down                            # stop cleanly -- always, before sbx rm
 | `scripts/setup-sandbox.sh` | adopt a sandbox that was created without the kit — one command |
 | `scripts/pair-sandbox.sh` | publish a free host port and issue one pairing link per client |
 | `scripts/gate-*.sh` | the seven tests that decide whether this works, with plain docker |
-| `scripts/bench-topology.sh` | N sandboxes vs one sandbox with N worktrees, measured |
 | `scripts/doctor.sh` | sandbox-side health check |
 
 The kit works with or without the template: `install-orca.sh` is idempotent, so
@@ -131,21 +159,6 @@ If your sandbox-per-session exists to keep agents off your machine, you lose
 nothing. If it exists because sessions must not touch each other, this is a
 deliberate step down, and the honest alternative is N sandboxes with Orca SSH
 targets rather than pretending this is equivalent.
-
-**It is not a resource decision.** Measured with `make bench`, live `opencode`
-sessions, same image both sides:
-
-|  | 4 sessions | 8 sessions |
-| --- | --- | --- |
-| memory, N sandboxes | 2267 MiB | 5050 MiB |
-| memory, one sandbox + Orca | 2524 MiB | 4640 MiB |
-| container writable layer | 1092 → **400 MiB** | 2180 → **477 MiB** |
-
-Memory crosses over around five or six concurrent sessions and both sides stay
-within a few percent of each other. Disk is the one large difference (4.6×), and
-it is not the image — it is the ~272 MiB of per-`$HOME` state each agent writes,
-once per container. Method, the no-Orca control run, and the measurement mistake
-this replaced: [AUDIT.md §7](AUDIT.md).
 
 ## Sharing this kit
 

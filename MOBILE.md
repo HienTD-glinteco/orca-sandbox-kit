@@ -87,8 +87,7 @@ sandbox egress that terminates and re-signs TLS cannot satisfy it, measured as
 `TLS handshake with edge error: EOF` on both 7844 and 443 with SRV discovery
 bypassed via `--edge`. Allowing `*.argotunnel.com` does not change a pinned CA.
 The kit used to ship an in-sandbox `orca-tunnel` for this; it was removed
-because it cannot work on the default policy. Full measurement:
-[AUDIT.md](AUDIT.md).
+because it cannot work on the default policy.
 
 A `quick` URL is public for as long as it lives. For anything beyond a debugging
 session, use a named tunnel with Cloudflare Access in front of the hostname.

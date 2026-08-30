@@ -6,8 +6,7 @@ Setting up, running and configuring the sandbox. Every step here uses `make`;
 
 **Where commands run.** `sbx` is a **host** CLI — it is not installed inside the
 sandbox. So every `make` target that wraps `sbx` must be run **on your machine**,
-from this repo. `make verify` and `make bench` are the exceptions: they only need
-`docker`.
+from this repo. `make verify` is the exception: it only needs `docker`.
 
 ---
 
@@ -16,7 +15,7 @@ from this repo. `make verify` and `make bench` are the exceptions: they only nee
 | | |
 | --- | --- |
 | Docker Sandboxes (`sbx`) | on the host |
-| Docker | for `make template`, `make verify`, `make bench` |
+| Docker | for `make template` and `make verify` |
 | `make`, `jq`, `python3` | the targets and gates use them |
 
 Check the kit is well-formed before anything else:
@@ -26,6 +25,26 @@ make kit-validate
 ```
 
 ## 2. First-time setup
+
+There are two entry points, and the choice has one lasting consequence: **only a
+sandbox created with `--kit ./kit/` starts its own runtime** when its container
+comes back.
+
+**Adopt a sandbox you already have.** Nothing to build; the path for a box
+someone else created, or one from an older kit:
+
+```bash
+make up SANDBOX=box1        # hold the box up -- first, always
+make setup SANDBOX=box1     # install Orca, start the runtime, pair both clients
+```
+
+`make setup` is idempotent end to end and finishes by handing off to `pair-all`,
+so re-running it is how you repair a box rather than a thing to avoid. It cannot
+give the sandbox the kit's startup command ([§4](#4-create-once-attach-by-name)),
+and it does not install an agent binary — pick one and install it yourself.
+
+**Create one from this repo.** Costs an image build, and the box then restarts
+its runtime by itself:
 
 ```bash
 make template          # build the image with Orca baked in (~5 min, once)
@@ -42,21 +61,22 @@ That is the whole setup.
 matters: it holds the sandbox up, *and* it makes sure the runtime is actually
 running inside it (`make serve` on its own does only the second).
 
-Only a sandbox created with `--kit ./kit/` restarts its own runtime, because the
-kit registers a startup command that runs on every container start. A sandbox
-adopted with `make setup` has none — so after `sbx stop`, or after `sbx` reaps it
-and an ssh connection wakes it, the box comes back with **the ports still
-published and nothing listening behind them**. Waking the box is not the same as
-bringing Orca back.
+The kit's startup command is what restarts the runtime, and it runs on every
+container start. A sandbox adopted with `make setup` has none — so after `sbx
+stop`, or after `sbx` reaps it and an ssh connection wakes it, the box comes back
+with **the ports still published and nothing listening behind them**. Waking the
+box is not the same as bringing Orca back.
 
-`sbx` reaps a sandbox once no agent session is
-attached, and the headless runtime is not one. An open SSH session does not hold
-it either. Everything downstream — installing, pairing, a paired client — dies
-with the box, and the evidence is deliberately misleading: `sbx ls` reports
-"running" about the *replacement* container, `serve.log` still ends at a healthy
-`orca_server_ready`, and the published port answers with a connection reset. The
-tell is a `serve.log` mtime older than the sandbox's own boot time. `make run` is a **create-time** command and runs
-**once** — see [§4](#4-create-once-attach-by-name).
+`sbx` reaps a sandbox once no agent session is attached, and the headless runtime
+is not one. An open SSH session does not hold it either. Everything downstream —
+installing, pairing, a paired client — dies with the box, and the evidence is
+deliberately misleading: `sbx ls` reports "running" about the *replacement*
+container, `serve.log` still ends at a healthy `orca_server_ready`, and the
+published port answers with a connection reset. The tell is a `serve.log` mtime
+older than the sandbox's own boot time.
+
+`make run` is a **create-time** command and runs **once** — see
+[§4](#4-create-once-attach-by-name).
 
 **Skip the template** if you would rather not build an image: `make
 run-notemplate` lets the kit install Orca when the sandbox is created. Costs
@@ -98,25 +118,28 @@ answer in this version of `sbx`.
 
 ```bash
 make attach                                   # reconnect + open the agent TUI
-make session NAME=fix-login                   # a worktree + an agent
-make session NAME=perf WORKTREE_AGENT=opencode
-make sessions                                 # what every agent is doing
 make logs                                     # tail the runtime log
 make doctor                                   # health check
 make status                                   # is the runtime up, and what does it advertise
 make down                                     # stop the runtime cleanly
 ```
 
-`make session` accepts `PROMPT="..."` to hand the agent an opening instruction,
-and `WORKTREE_AGENT=none` to create the worktree without launching one. To start
-several at once, `make fanout` takes alternating name/prompt pairs:
+`make` stops at the sandbox and the runtime. **Worktrees and the agents in them
+belong to Orca** — open them from a paired client, or call the CLI that is
+already inside the sandbox:
 
 ```bash
-make fanout ARGS="fix-login 'fix the login redirect' tidy-tests 'split the slow tests'"
+sbx exec orca -- orca worktree create --name fix-login --agent claude --setup run
+sbx exec orca -- orca worktree create --name perf --agent opencode --setup run \
+  --prompt "split the slow integration tests"
+sbx exec orca -- orca worktree ps
 ```
 
-Names become branch names. Leave one blank and Orca picks a sea-creature name —
-fine alone, a collision waiting to happen if several people share one runtime.
+Drop `--agent` to create the worktree without launching one. Names become branch
+names, and an unnamed worktree gets a sea-creature name from Orca — fine alone, a
+collision waiting to happen if several people share one runtime. `orca worktree
+create` resolves the project from the working directory, so `cd` into the right
+one first when the runtime owns more than one ([§6](#6-several-projects-in-one-sandbox)).
 
 **Always `make down` before `sbx rm`.** Orca flushes its project registry,
 worktree metadata and terminal history on shutdown; `sbx rm` is a kill, and
@@ -269,6 +292,22 @@ scope — `getOrCreatePendingDevice` only ever touches never-scanned entries of 
 scope being served. So neither flip disturbs a client that is already paired,
 and a link stays valid across the other client's flip.
 
+**The desktop step has a checkbox you have to find.** Paste the code into
+Settings → Advanced → *add a Server*, then expand **"Advanced" inside that same
+form** and tick *"I am using an SSH tunnel to this local address"* before
+submitting. It is not optional and it is not about SSH: Orca rejects a loopback
+link *before it tries to connect* —
+
+```
+if (endpointKind === 'loopback' && !allowLoopback)
+  return { kind: 'host-unreachable', ... }
+```
+
+— and the error it shows instead names the address and reads like a routing
+fault, which sends you hunting for a network problem that does not exist. Here
+the thing that has to stay up is the published port, not a tunnel. `pair-all`
+prints these four steps every run for this reason.
+
 For a phone that is **not** on the tailnet, see [MOBILE.md](MOBILE.md) — a
 cloudflared tunnel on the host, and what Cloudflare Access does and does not
 solve.
@@ -305,7 +344,7 @@ Two things to know:
 worktree:
 
 ```bash
-make session NAME=fix-login WORKTREE_AGENT=opencode
+sbx exec orca -- orca worktree create --name fix-login --agent opencode --setup run
 ```
 
 Orca finds an agent by its binary name on PATH, so adding another is just
@@ -457,7 +496,7 @@ it.
 To reach those servers from the host:
 
 ```bash
-make preview-ports                                        # 3100..3109
+make preview-ports                                        # 3100..3119
 make preview-ports PREVIEW_PORT_BASE=3100 PREVIEW_PORT_END=3103
 make preview-ports-off
 ```
@@ -490,25 +529,21 @@ command without running it, and `make help` lists every target.
 | `pair` | `sbx exec orca -- orca-pair` | host → sandbox |
 | `address` | `sbx exec orca -- orca-pair --set $(ADDR)` | host → sandbox |
 | `projects` | `sbx exec orca -- orca-projects add $(PATHS)` | host → sandbox |
-| `session` | `sbx exec orca -- orca worktree create --name … --agent …` | host → sandbox |
-| `sessions` | `sbx exec orca -- orca worktree ps` | host → sandbox |
 | `down` | `sbx exec orca -- orca-serve stop` | host → sandbox |
 | `state-save` | `sbx exec orca -- orca-state save $(STATE_DIR)` | host → sandbox |
-| `fanout` | `scripts/fanout.sh` — `make session`, once per name/prompt pair | host |
 | `profile-bind` | `sbx exec orca -- orca-profile bind --dir $(PROFILE_DIR)` | host → sandbox |
 | `upgrade` | `sbx exec orca -- orca-upgrade apply` | host → sandbox |
 | `doctor` | `sbx exec orca -- bash -s < scripts/doctor.sh` | host → sandbox |
 | `tunnel` | `scripts/host-tunnel.sh` — cloudflared on the **host** | host |
 | `verify` | `scripts/gate-0*.sh` — plain docker, no sbx | anywhere |
-| `bench` | `scripts/bench-topology.sh` — plain docker, no sbx | anywhere |
 
 Two rules follow from the table:
 
 - Targets in the `sbx exec` rows just call a script that already lives in the
   sandbox. You can always run them directly:
   `sbx exec orca -- orca-projects list`.
-- `verify` and `bench` never touch `sbx`, so they work on any machine with
-  docker — including CI.
+- `verify` never touches `sbx`, so it works on any machine with docker —
+  including CI.
 
 ## 12. Configuration
 
@@ -573,12 +608,12 @@ Override on the command line: `make run SANDBOX=orca2`.
 | `ORCA_PORT` | `6768` | `ports`, `tunnel` — the port INSIDE the sandbox; never change it |
 | `HOST_PORT` | `6769` | `ports`, `tunnel` — the host side. Never 6768: that is the desktop app's own port |
 | `QR` | `half` | `pair-all`, `pair-mobile` — `braille` halves the QR, `off` drops it |
+| `PORT` | *(scanned)* | `setup`, `pair-all` — pin the host port instead of letting the script pick a free one in 6769–6799. Reused across runs once published |
+| `HOST_IP` | *(loopback)* | `ports` — the address to publish on. Without it the mapping is loopback-only, which no phone can reach |
 | `AGENT` | `claude` | `run` — must match the template's base variant |
 | `PREVIEW_PORT_BASE` / `_END` | `3100` / `3119` | `preview-ports` — must match `orca/hooks/setup.sh` |
-| `N` | `4` | `bench` |
 | `PROJECTS` | — | `run` — quoted list of host paths |
 | `PATHS` | — | `projects` |
-| `NAME`, `PROMPT`, `WORKTREE_AGENT` | — | `session` |
 | `ADDR` | — | `address` |
 | `URL` | — | `clone`, `tunnel` |
 | `STATE_DIR`, `WITH_WORKTREES` | — | `state-*` |
@@ -616,8 +651,13 @@ enters the VM.
 
 ```bash
 sbx secret set github --sandbox orca -t "$(gh auth token)"
+sbx secret set anthropic --sandbox orca -t "$ANTHROPIC_API_KEY"
 gh auth token | sbx secret set --registry ghcr.io --password-stdin
 ```
+
+Do the agent's own key before you go hunting for a bug: without it the agent in
+a worktree still starts, and then sits at its own login screen — which looks
+from a client exactly like a session that never produced output.
 
 ## 13. Troubleshooting
 
@@ -640,6 +680,7 @@ make logs
 | `orca-serve` says "already running" but nothing is | a **zombie** pid — fixed, but if you see it on an old kit, `rm ~/.local/state/orca/serve.pid` |
 | `Permission denied` launching AppRun | `squashfs-root` left at 0700 by `--appimage-extract`; the installer fixes it with `go+rX` |
 | pairing offer never connects | the advertised address does not route to the published port (§5) |
+| the desktop refuses the link with `host-unreachable` | a loopback link needs the *"I am using an SSH tunnel to this local address"* tick, hidden under **Advanced inside the add-a-Server form** ([§5a](#5a-desktop-and-phone-on-the-same-sandbox)). Nothing is wrong with the network, and no tunnel is involved |
 | `pairing.available: false` | read `.pairing.reason`: `disabled_by_operator`, `websocket_unavailable`, `device_registry_unavailable`, `e2ee_key_unavailable`, `invalid_advertised_endpoint` |
 | two worktrees fight over a port | the hooks are not in your repo (§10), or the published range does not match `PREVIEW_PORT_*` |
 | GPU / DRI warnings | expected; `LIBGL_ALWAYS_SOFTWARE=1` is already set |
