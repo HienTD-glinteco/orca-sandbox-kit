@@ -41,14 +41,21 @@ RUN command -v pi >/dev/null || { echo "pi binary missing from PATH" >&2; exit 1
 # straight into it -- guarded so it:
 #   * only fires for interactive shells, never for pi's own `bash -c` tool
 #     calls (which are non-interactive and never source ~/.bashrc)
+#   * only fires in the sandbox's OWN entrypoint shell (PPID 1, i.e. a
+#     direct child of tini), never in a shell opened separately into the
+#     running sandbox -- `sbx exec -it <box> -- bash`, a paired client's
+#     "open terminal" action, etc. all get a shell whose parent is outside
+#     this process tree, so they land in plain bash instead of relaunching
+#     pi. Without this check, EVERY interactive shell in the sandbox
+#     re-triggers pi, including ones meant to be a plain terminal.
 #   * only fires once per shell tree (PI_AUTOLAUNCHED), so quitting pi
 #     returns to a plain bash prompt instead of relaunching
-#   * can be skipped with PI_SANDBOX_SKIP_AUTOLAUNCH=1, e.g. for
-#     `sbx exec -it <box> -- bash` when you just want a shell
+#   * can still be skipped with PI_SANDBOX_SKIP_AUTOLAUNCH=1 on the
+#     entrypoint shell itself, if you want that to stay plain too
 RUN cat >> /home/agent/.bashrc <<'EOF'
 
 # --- pi sandbox template: auto-launch pi ---
-if [[ $- == *i* ]] && [[ -z "${PI_SANDBOX_SKIP_AUTOLAUNCH:-}" ]] && [[ -z "${PI_AUTOLAUNCHED:-}" ]]; then
+if [[ $- == *i* ]] && [[ "$PPID" == "1" ]] && [[ -z "${PI_SANDBOX_SKIP_AUTOLAUNCH:-}" ]] && [[ -z "${PI_AUTOLAUNCHED:-}" ]]; then
   export PI_AUTOLAUNCHED=1
   pi
 fi

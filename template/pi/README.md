@@ -47,10 +47,17 @@ the `shell` base variant:
 $ sbx run --template <you>/pi-sandbox-template:v1 shell [WORKSPACE]
 ```
 
-`pi` launches automatically. Quitting `pi` returns you to a plain bash
-prompt (it won't relaunch on the same shell). To skip the auto-launch
-entirely -- e.g. for `sbx exec -it <box> -- bash` when you just want a
-shell -- set `PI_SANDBOX_SKIP_AUTOLAUNCH=1` first.
+`pi` launches automatically in the sandbox's entrypoint shell -- the one
+`sbx run` attaches to. Quitting `pi` returns you to a plain bash prompt (it
+won't relaunch on the same shell).
+
+Any *other* shell opened into the same sandbox -- `sbx exec -it <box> --
+bash`, a paired client's "open terminal" action, etc. -- stays a plain
+shell automatically; the auto-launch only fires for the entrypoint's own
+shell (detected by its parent being the sandbox's init process), not for
+one opened separately. To skip the auto-launch on the entrypoint shell
+itself too, set `PI_SANDBOX_SKIP_AUTOLAUNCH=1` before it starts (e.g.
+`sbx run --template ... -e PI_SANDBOX_SKIP_AUTOLAUNCH=1 shell`).
 
 ## Credentials
 
