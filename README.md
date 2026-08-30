@@ -97,7 +97,7 @@ sbx exec box1 -- orca worktree ps
 | `kit/spec.yaml` | schema v2 mixin over `claude`: network allow/deny, the container port, env, install + startup commands, agent instructions |
 | `kit/files/home/.local/bin/` | `orca-serve`, `orca-pair`, `orca-projects`, `orca-profile`, `orca-state`, `orca-upgrade` |
 | `kit/files/home/.local/libexec/` | `install-orca.sh` + verified package lists — the same installer the template uses |
-| `template/Dockerfile` | bakes that installer and the agent CLIs into the sandbox base image |
+| `template/orca/Dockerfile` | bakes that installer and the agent CLIs into the sandbox base image |
 | `orca/` | `orca.yaml` + lifecycle hooks that give each worktree its own dev-server port |
 | `scripts/setup-sandbox.sh` | adopt a sandbox that was created without the kit — one command |
 | `scripts/pair-sandbox.sh` | publish a free host port and issue one pairing link per client |
@@ -185,7 +185,7 @@ REPO=you/orca-sandbox:v1`, or send the tar and let them `sbx template load`.
 ## Extending it
 
 - **another agent** — add the package to `EXTRA_AGENT_PACKAGES` in
-  `template/Dockerfile`, allow its API domain in `kit/spec.yaml`, rebuild. The
+  `template/orca/Dockerfile`, allow its API domain in `kit/spec.yaml`, rebuild. The
   build fails if the binary does not land on PATH.
 - **another base image** — `make libs BASE=docker/sandbox-templates:codex`
   prints each missing soname next to the package that provides it. Add a list

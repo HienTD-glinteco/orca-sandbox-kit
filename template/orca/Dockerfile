@@ -15,8 +15,9 @@
 # The installer is the same file the kit ships, so a template build and a
 # template-less kit install produce an identical runtime.
 #
-# Build from the REPO ROOT:
-#   docker build -t <you>/orca-sandbox:v1 -f template/Dockerfile .
+# Build from the REPO ROOT (it COPYs kit/files/..., so the context must be
+# the repo root, not this directory):
+#   docker build -t <you>/orca-sandbox:v1 -f template/orca/Dockerfile .
 ARG BASE_TEMPLATE=docker/sandbox-templates:claude-code
 FROM ${BASE_TEMPLATE}
 

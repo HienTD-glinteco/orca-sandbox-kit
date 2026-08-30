@@ -1,0 +1,76 @@
+# pi sandbox template
+
+A standalone Docker Sandboxes (`sbx`) template with [`pi`](https://pi.dev)
+(`@earendil-works/pi-coding-agent`) as the default agent.
+
+This is independent of the Orca runtime in [`../orca/`](../orca/Dockerfile)
+-- it doesn't touch, require, or compose with it. Docker has no official
+`docker/sandbox-templates:pi` base variant, so this extends `shell` (no
+agent pre-installed) and auto-launches `pi` from an interactive shell.
+
+## Build
+
+```console
+$ docker build -t <you>/pi-sandbox-template:v1 -f template/pi/Dockerfile template/pi/
+```
+
+Use the Docker-in-Docker base if you need `dockerd` inside the sandbox:
+
+```console
+$ docker build -t <you>/pi-sandbox-template:v1 \
+    --build-arg BASE_TEMPLATE=docker/sandbox-templates:shell-docker \
+    -f template/pi/Dockerfile template/pi/
+```
+
+## Load or push
+
+Locally, without a registry:
+
+```console
+$ docker image save <you>/pi-sandbox-template:v1 -o pi-template.tar
+$ sbx template load pi-template.tar
+$ rm pi-template.tar
+```
+
+Or push straight to a registry for teammates:
+
+```console
+$ docker build -t <you>/pi-sandbox-template:v1 -f template/pi/Dockerfile template/pi/ --push
+```
+
+## Run
+
+The agent positional argument must be `shell`, because this template extends
+the `shell` base variant:
+
+```console
+$ sbx run --template <you>/pi-sandbox-template:v1 shell [WORKSPACE]
+```
+
+`pi` launches automatically. Quitting `pi` returns you to a plain bash
+prompt (it won't relaunch on the same shell). To skip the auto-launch
+entirely -- e.g. for `sbx exec -it <box> -- bash` when you just want a
+shell -- set `PI_SANDBOX_SKIP_AUTOLAUNCH=1` first.
+
+## Credentials
+
+Don't bake API keys into the image -- `sbx template save`/`docker build`
+capture the whole filesystem, and anyone you share the template with gets
+your key too. Use `sbx secret set` so the host-side proxy injects it at
+request time instead:
+
+```console
+$ sbx secret set anthropic --sandbox <name> -t "$ANTHROPIC_API_KEY"
+```
+
+`pi` supports 30+ providers -- swap `anthropic` for whichever `sbx secret
+set` targets your provider, or set the raw API key env var (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, ...) directly with `sbx run -e VAR=value`.
+
+## Network policy
+
+Allow the API host(s) for whichever provider(s) `pi` talks to, e.g.:
+
+```console
+$ sbx policy allow network api.anthropic.com
+```

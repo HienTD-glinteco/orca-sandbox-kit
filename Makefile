@@ -57,7 +57,7 @@ template:
 	docker build -t $(TEMPLATE) \
 	  --build-arg BASE_TEMPLATE=$(BASE) \
 	  --build-arg ORCA_VERSION=$(ORCA_VERSION) \
-	  -f template/Dockerfile .
+	  -f template/orca/Dockerfile .
 
 ## template-load: load the locally-built template into the sandbox runtime
 template-load: template
@@ -70,7 +70,7 @@ template-load: template
 template-push:
 	@test -n "$(REPO)" || { echo "usage: make template-push REPO=<you>/orca-sandbox:v1" >&2; exit 1; }
 	docker build -t $(REPO) --build-arg BASE_TEMPLATE=$(BASE) \
-	  --build-arg ORCA_VERSION=$(ORCA_VERSION) -f template/Dockerfile . --push
+	  --build-arg ORCA_VERSION=$(ORCA_VERSION) -f template/orca/Dockerfile . --push
 
 # ------------------------------------------------------------------ kit ---
 

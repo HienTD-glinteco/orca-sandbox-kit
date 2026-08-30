@@ -348,7 +348,7 @@ sbx exec orca -- orca worktree create --name fix-login --agent opencode --setup 
 ```
 
 Orca finds an agent by its binary name on PATH, so adding another is just
-installing its CLI (`EXTRA_AGENT_PACKAGES` in `template/Dockerfile`) and allowing
+installing its CLI (`EXTRA_AGENT_PACKAGES` in `template/orca/Dockerfile`) and allowing
 its API domain in `kit/spec.yaml`.
 
 **Each agent authenticates separately.** Installing gets you the binary, not a
@@ -470,7 +470,7 @@ Two caveats. The digest and the bytes both come from the GitHub API, so it
 catches a corrupted download, **not** a compromised publisher; pass
 `--sha256 <hex>` to pin a value you obtained independently. And the upgrade
 changes *this sandbox only* — it prints the `ORCA_VERSION`/`ORCA_SHA256` pair to
-paste into `template/Dockerfile` and `install-orca.sh`, then rebuild with
+paste into `template/orca/Dockerfile` and `install-orca.sh`, then rebuild with
 `make template template-load`.
 
 Rollback keeps the previous build under `/opt/orca/squashfs-root.prev` (~600 MB);
@@ -513,7 +513,7 @@ command without running it, and `make help` lists every target.
 
 | Target | Runs | Where |
 | --- | --- | --- |
-| `template` | `docker build -f template/Dockerfile .` | host |
+| `template` | `docker build -f template/orca/Dockerfile .` | host |
 | `template-load` | `docker image save … \| sbx template load` | host |
 | `run` | `sbx run claude --name orca --template … --kit ./kit/ $(PROJECTS)` — no `--publish`; see §5a | host |
 | `up` | `tmux new-session -d -s orca 'sbx run --name orca'`, then `serve` | host |
