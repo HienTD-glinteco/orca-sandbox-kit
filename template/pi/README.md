@@ -125,3 +125,32 @@ Allow the API host(s) for whichever provider(s) `pi` talks to, e.g.:
 ```console
 $ sbx policy allow network api.anthropic.com
 ```
+
+`pi.dev` (install/update) and `registry.npmjs.org` (npm-based updates) cover
+pi's own infrastructure. Beyond that, only allow the host(s) for the
+provider(s) you actually use -- verified against
+[pi's provider source](https://github.com/earendil-works/pi/tree/main/packages/ai/src/providers):
+
+| Provider | Host(s) |
+| --- | --- |
+| Anthropic (API key) | `api.anthropic.com` |
+| Anthropic (Claude Pro/Max subscription login) | + `claude.ai`, `platform.claude.com` |
+| OpenAI (API key) | `api.openai.com` |
+| OpenAI Codex (ChatGPT Plus/Pro subscription) | `chatgpt.com`, `auth.openai.com`, `api.openai.com` |
+| GitHub Copilot | `github.com`, `api.individual.githubcopilot.com` |
+| xAI (API key) | `api.x.ai` |
+| xAI (X subscription login) | + `auth.x.ai` |
+| OpenRouter | `openrouter.ai` |
+| Google Gemini | `generativelanguage.googleapis.com` |
+| Mistral | `api.mistral.ai` |
+| Groq | `api.groq.com` |
+| OpenCode Zen/Go | `opencode.ai` |
+| DeepSeek | `api.deepseek.com` |
+| Cerebras | `api.cerebras.ai` |
+| Together AI | `api.together.ai` |
+| Fireworks | `api.fireworks.ai` |
+| NVIDIA NIM | `integrate.api.nvidia.com` |
+
+For a provider not listed here, watch `sbx policy log` while using it and
+allow whatever host gets blocked -- pi supports 30+ providers and the rest
+weren't individually verified against source for this table.
